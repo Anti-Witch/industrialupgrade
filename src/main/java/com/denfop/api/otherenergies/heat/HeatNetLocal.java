@@ -3,6 +3,7 @@ package com.denfop.api.otherenergies.heat;
 import com.denfop.api.energy.networking.ConductorInfo;
 import com.denfop.api.otherenergies.common.InfoTile;
 import com.denfop.api.otherenergies.cool.ICoolConductor;
+import com.denfop.utils.opt.OtherNetReverseIndex;
 import com.denfop.world.WorldBaseGen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -16,6 +17,7 @@ public class HeatNetLocal {
 
     final HeatTickList<HeatTick<IHeatSource, Path>> senderPath = new HeatTickList<>();
     private final Map<BlockPos, IHeatTile> chunkCoordinatesIHeatTileMap;
+    private final OtherNetReverseIndex<HeatTick<IHeatSource, Path>> optReverse = new OtherNetReverseIndex<>();
     List<IHeatSource> sourceToUpdateList = new ArrayList<>();
 
     HeatNetLocal() {
@@ -99,29 +101,29 @@ public class HeatNetLocal {
     }
 
     public void onTileEntityAdded(final IHeatAcceptor tile) {
-        final LinkedList<IHeatTile> tileEntitiesToCheck = new LinkedList<>();
-        tileEntitiesToCheck.add(tile);
+        final ArrayDeque<IHeatTile> tileEntitiesToCheck = new ArrayDeque<>();
+        tileEntitiesToCheck.push(tile);
         long id = WorldBaseGen.random.nextLong();
-        this.sourceToUpdateList = new LinkedList<>();
+        final List<IHeatSource> updates = new ArrayList<>();
         while (!tileEntitiesToCheck.isEmpty()) {
             final IHeatTile currentTileEntity = tileEntitiesToCheck.pop();
             final List<InfoTile<IHeatTile>> validReceivers = this.getValidReceivers(currentTileEntity);
-            for (final InfoTile<IHeatTile> validReceiver : validReceivers) {
-                if (validReceiver.tileEntity != tile && validReceiver.tileEntity.getIdNetwork() != id) {
-                    validReceiver.tileEntity.setId(id);
-                    if (validReceiver.tileEntity instanceof IHeatSource) {
-                        this.sourceToUpdateList.add((IHeatSource) validReceiver.tileEntity);
-                        continue;
-                    }
-
-                    if (validReceiver.tileEntity instanceof IHeatConductor) {
-                        tileEntitiesToCheck.push(validReceiver.tileEntity);
-
-                    }
+            for (int i = 0, n = validReceivers.size(); i < n; i++) {
+                final IHeatTile next = validReceivers.get(i).tileEntity;
+                if (next == tile || next.getIdNetwork() == id) {
+                    continue;
+                }
+                next.setId(id);
+                if (next instanceof IHeatSource src) {
+                    updates.add(src);
+                    continue;
+                }
+                if (next instanceof IHeatConductor) {
+                    tileEntitiesToCheck.push(next);
                 }
             }
         }
-        this.sourceToUpdateList = new ArrayList<>(sourceToUpdateList);
+        this.sourceToUpdateList = updates;
     }
 
     private void updateRemove(BlockPos pos, IHeatTile tile) {
@@ -216,8 +218,9 @@ public class HeatNetLocal {
 
     public Tuple<List<Path>, LinkedList<IHeatConductor>> discover(final IHeatSource emitter,
                                                                   final HeatTick<IHeatSource, Path> tick) {
-        final LinkedList<IHeatTile> tileEntitiesToCheck = new LinkedList<>();
-        List<Path> energyPaths = new LinkedList<>();
+        this.optReverse.beginTick(tick);
+        final ArrayDeque<IHeatTile> tileEntitiesToCheck = new ArrayDeque<>();
+        final List<Path> energyPaths = new ArrayList<>();
         long id = WorldBaseGen.random.nextLong();
         emitter.setId(id);
         tileEntitiesToCheck.push(emitter);
@@ -225,57 +228,47 @@ public class HeatNetLocal {
         while (!tileEntitiesToCheck.isEmpty()) {
             final IHeatTile currentTileEntity = tileEntitiesToCheck.pop();
             final List<InfoTile<IHeatTile>> validReceivers = this.getValidReceivers(currentTileEntity);
-            InfoCable cable = null;
-            if (currentTileEntity instanceof IHeatConductor) {
-                cable = ((IHeatConductor) currentTileEntity).getHeatCable();
-            }
-            for (final InfoTile<IHeatTile> validReceiver : validReceivers) {
-                if (validReceiver.tileEntity != emitter && validReceiver.tileEntity.getIdNetwork() != id) {
-                    validReceiver.tileEntity.setId(id);
-                    if (validReceiver.tileEntity instanceof IHeatSink) {
-                        energyPaths.add(new Path((IHeatSink) validReceiver.tileEntity, validReceiver.direction));
-                        continue;
-                    }
-
-                    if (validReceiver.tileEntity instanceof IHeatConductor) {
-                        IHeatConductor conductor = (IHeatConductor) validReceiver.tileEntity;
-                        conductor.setHeatCable(new InfoCable(conductor, validReceiver.direction, cable));
-
-                        tileEntitiesToCheck.push(validReceiver.tileEntity);
-
-                    }
+            InfoCable cable = currentTileEntity instanceof IHeatConductor c ? c.getHeatCable() : null;
+            for (int i = 0, n = validReceivers.size(); i < n; i++) {
+                final InfoTile<IHeatTile> validReceiver = validReceivers.get(i);
+                final IHeatTile next = validReceiver.tileEntity;
+                if (next == emitter || next.getIdNetwork() == id) {
+                    continue;
+                }
+                next.setId(id);
+                if (next instanceof IHeatSink sink) {
+                    energyPaths.add(new Path(sink, validReceiver.direction));
+                    continue;
+                }
+                if (next instanceof IHeatConductor conductor) {
+                    conductor.setHeatCable(new InfoCable(conductor, validReceiver.direction, cable));
+                    tileEntitiesToCheck.push(conductor);
                 }
             }
         }
-        energyPaths = new ArrayList<>(energyPaths);
         int id1 = WorldBaseGen.random.nextInt();
-        for (Path energyPath : energyPaths) {
-            IHeatTile tileEntity = energyPath.target;
+        for (int i = 0, n = energyPaths.size(); i < n; i++) {
+            final Path energyPath = energyPaths.get(i);
             energyPath.target.getEnergyTickList().add(tick.getSource());
-            Direction energyBlockLink = energyPath.targetDirection;
-            tileEntity = tileEntity.getHeatTiles().get(energyBlockLink);
-            if (!(tileEntity instanceof IHeatConductor)) {
+            this.optReverse.register(tick, energyPath.target);
+            IHeatTile tileEntity = energyPath.target.getHeatTiles().get(energyPath.targetDirection);
+            if (!(tileEntity instanceof IHeatConductor cond)) {
                 continue;
             }
-            InfoCable cable = ((IHeatConductor) tileEntity).getHeatCable();
-
+            InfoCable cable = cond.getHeatCable();
             while (cable != null) {
-
                 final IHeatConductor energyConductor = cable.getConductor();
                 energyPath.conductors.add(energyConductor.getHeatConductor());
                 if (energyConductor.getHashCodeSource() != id1) {
                     energyConductor.setHashCodeSource(id1);
                     set.add(energyConductor);
+                    this.optReverse.register(tick, energyConductor);
                     if (energyConductor.getConductorBreakdownHeat() - 1 < energyPath.getMin()) {
                         energyPath.setMin(energyConductor.getConductorBreakdownHeat() - 1);
                     }
                 }
                 cable = cable.getPrev();
-                if (cable == null) {
-                    break;
-                }
             }
-
         }
         return new Tuple<>(energyPaths, set);
     }
@@ -392,6 +385,7 @@ public class HeatNetLocal {
 
         for (HeatTick<IHeatSource, Path> ticks : this.senderPath) {
             if (ticks.getSource() == par1) {
+                this.optReverse.unlink(ticks);
                 if (ticks.getList() != null) {
                     for (Path path : ticks.getList()) {
                         path.target.getEnergyTickList().remove(ticks.getSource());
@@ -405,12 +399,14 @@ public class HeatNetLocal {
 
     public void remove(final IHeatSource par1) {
         final HeatTick<IHeatSource, Path> heatTick = this.senderPath.removeSource(par1);
-        if (heatTick != null)
+        if (heatTick != null) {
+            this.optReverse.unlink(heatTick);
             if (heatTick.getList() != null) {
                 for (Path path : heatTick.getList()) {
                     path.target.getEnergyTickList().remove(heatTick.getSource());
                 }
             }
+        }
     }
 
 
@@ -419,6 +415,7 @@ public class HeatNetLocal {
             return;
         }
         for (HeatTick<IHeatSource, Path> iHeatSource : par1) {
+            this.optReverse.unlink(iHeatSource);
             if (iHeatSource.getList() != null) {
                 for (Path path : iHeatSource.getList()) {
                     path.target.getEnergyTickList().remove(iHeatSource.getSource());
@@ -430,30 +427,15 @@ public class HeatNetLocal {
 
 
     public List<HeatTick<IHeatSource, Path>> getSources(final IHeatAcceptor par1) {
-        if (par1 instanceof IHeatSink) {
-            List<HeatTick<IHeatSource, Path>> list = new LinkedList<>();
-            for (HeatTick<IHeatSource, Path> energyTicks : senderPath) {
-                if (((IHeatSink) par1).getEnergyTickList().contains(energyTicks.getSource())) {
-                    list.add(energyTicks);
-                }
-            }
-            return list;
-        } else {
-            if (par1 instanceof ICoolConductor) {
-                List<HeatTick<IHeatSource, Path>> list = new LinkedList<>();
-                for (HeatTick<IHeatSource, Path> energyTicks : senderPath) {
-                    if (energyTicks.getConductors().contains(par1)) {
-                        list.add(energyTicks);
-                    }
-                }
-                return list;
-            }
-            return Collections.emptyList();
+        if (par1 instanceof IHeatSink || par1 instanceof IHeatConductor) {
+            return this.optReverse.getCopy(par1);
         }
+        return Collections.emptyList();
     }
 
 
     public void onUnload() {
+        this.optReverse.clear();
         this.senderPath.clear();
         this.chunkCoordinatesIHeatTileMap.clear();
     }
