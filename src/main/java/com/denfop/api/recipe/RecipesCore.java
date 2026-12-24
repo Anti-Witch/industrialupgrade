@@ -1,6 +1,7 @@
 package com.denfop.api.recipe;
 
 import com.denfop.recipe.IInputItemStack;
+import com.denfop.utils.opt.RecipeIndex;
 import com.denfop.utils.ModUtils;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.material.Fluid;
@@ -479,87 +480,95 @@ public class RecipesCore implements IRecipes {
             final List<ItemStack> list,
             final FluidTank tank
     ) {
+        if (recipe_list == null || recipe_list.isEmpty() || list == null) {
+            return null;
+        }
         int size = recipe.getSize();
+        if (list.size() < size) {
+            return null;
+        }
+        boolean required = recipe.require();
+        List<BaseMachineRecipe> candidates = RecipeIndex.candidates(recipe_list, required, list, size);
+        if (candidates.isEmpty()) {
+            return null;
+        }
+        boolean tankNonEmpty = !tank.isEmpty();
+        FluidStack tankFluid = tankNonEmpty ? tank.getFluid() : FluidStack.EMPTY;
+        boolean[] used = null;
+        int[] col1 = null;
 
-        for (BaseMachineRecipe baseMachineRecipe : recipe_list) {
-            if (!recipe.require()) {
-                if (!tank.isEmpty() && baseMachineRecipe.input.getFluid() != null && !baseMachineRecipe.input.getFluid().isEmpty()) {
-                    if (!FluidStack.isSameFluid(tank.getFluid(), baseMachineRecipe.input.getFluid()))
-                        continue;
+        for (int ri = 0, rn = candidates.size(); ri < rn; ri++) {
+            BaseMachineRecipe baseMachineRecipe = candidates.get(ri);
+            FluidStack recFluid = baseMachineRecipe.input.getFluid();
+            if (tankNonEmpty && recFluid != null && !recFluid.isEmpty() && !FluidStack.isSameFluid(tankFluid, recFluid)) {
+                continue;
+            }
+            List<IInputItemStack> recipeInputList = baseMachineRecipe.input.getInputs();
+            int inLen = recipeInputList.size();
+            if (inLen < size) {
+                continue;
+            }
+            if (!required) {
+                if (used == null || used.length < inLen) {
+                    used = new boolean[Math.max(inLen, 16)];
+                } else {
+                    for (int k = 0; k < inLen; k++) {
+                        used[k] = false;
+                    }
                 }
-
-                int[] col = new int[size];
-                int[] col1 = new int[size];
-                List<Integer> lst = new ArrayList<>();
-                for (int i = 0; i < size; i++) {
-                    lst.add(i);
+                if (col1 == null) {
+                    col1 = new int[size];
                 }
-                List<IInputItemStack> recipeInputList = baseMachineRecipe.input.getInputs();
-                List<Integer> lst1 = new ArrayList<>();
-                for (int j = 0; j < list.size(); j++) {
-                    for (int i = 0; i < recipeInputList.size(); i++) {
-                        if (recipeInputList.get(i).matches(list.get(j)) && !lst1.contains(i)) {
-                            lst1.add(i);
-
+                int matched = 0;
+                for (int j = 0; j < size; j++) {
+                    ItemStack st = list.get(j);
+                    for (int i = 0; i < inLen; i++) {
+                        if (!used[i] && recipeInputList.get(i).matches(st)) {
+                            used[i] = true;
                             col1[j] = i;
+                            matched++;
                             break;
                         }
                     }
                 }
-                if (lst.size() == lst1.size()) {
-                    for (int j = 0; j < list.size(); j++) {
-                        ItemStack stack2 = recipeInputList.get(col1[j]).getInputs().get(0);
-                        col[j] = stack2.getCount();
-                    }
+                if (matched == size) {
                     if (adjustInput) {
-                        for (int j = 0; j < list.size(); j++) {
-                            list.get(j).setCount(list.get(j).getCount() - col[j]);
+                        for (int j = 0; j < size; j++) {
+                            list.get(j).setCount(list.get(j).getCount() - recipeInputList.get(col1[j]).getAmount());
                         }
-                        tank.drain(baseMachineRecipe.input.getFluid(), IFluidHandler.FluidAction.EXECUTE);
+                        tank.drain(recFluid, IFluidHandler.FluidAction.EXECUTE);
                         break;
                     } else {
-                        return new MachineRecipe(baseMachineRecipe, Arrays.stream(col)
-                                .boxed()
-                                .collect(Collectors.toList()));
+                        List<Integer> counts = new ArrayList<>(size);
+                        for (int j = 0; j < size; j++) {
+                            counts.add(recipeInputList.get(col1[j]).getAmount());
+                        }
+                        return new MachineRecipe(baseMachineRecipe, counts);
                     }
                 }
             } else {
-                List<IInputItemStack> recipeInputList = baseMachineRecipe.input.getInputs();
-                if (!tank.isEmpty() && baseMachineRecipe.input.getFluid() != null && !baseMachineRecipe.input.getFluid().isEmpty()) {
-                    if (!FluidStack.isSameFluid(tank.getFluid(), baseMachineRecipe.input.getFluid()))
-                        continue;
-                }
-                boolean need = true;
+                boolean mismatch = false;
                 for (int i = 0; i < size; i++) {
-                    if (!recipeInputList.get(i).matches(list.get(i))) {
-                        need = true;
-                        break;
-
-                    }
-                    if (recipeInputList.get(i).getInputs().get(0).getCount() > list.get(i).getCount()) {
-                        need = true;
+                    if (!recipeInputList.get(i).matches(list.get(i)) || recipeInputList.get(i).getAmount() > list.get(i).getCount()) {
+                        mismatch = true;
                         break;
                     }
-                    need = false;
                 }
-
-                if (need) {
+                if (mismatch) {
                     continue;
                 }
-
-                List<Integer> integer = new ArrayList<>();
-                for (int j = 0; j < list.size(); j++) {
-                    integer.add(recipeInputList.get(j).getInputs().get(0).getCount());
-                }
                 if (adjustInput) {
-                    for (int j = 0; j < list.size(); j++) {
+                    for (int j = 0; j < size; j++) {
                         list.get(j).setCount(list.get(j).getCount() - recipeInputList.get(j).getAmount());
                     }
-                    tank.drain(baseMachineRecipe.input.getFluid(), IFluidHandler.FluidAction.EXECUTE);
+                    tank.drain(recFluid, IFluidHandler.FluidAction.EXECUTE);
                     break;
                 } else {
-
-                    return new MachineRecipe(baseMachineRecipe, integer);
+                    List<Integer> counts = new ArrayList<>(size);
+                    for (int j = 0; j < size; j++) {
+                        counts.add(recipeInputList.get(j).getAmount());
+                    }
+                    return new MachineRecipe(baseMachineRecipe, counts);
                 }
             }
         }
@@ -579,6 +588,7 @@ public class RecipesCore implements IRecipes {
 
     @Override
     public void reset() {
+        RecipeIndex.clear();
         registeredRecipes.clear();
         this.fluid_recipe.registeredRecipes.clear();
         map_recipes.clear();
@@ -1285,75 +1295,93 @@ public class RecipesCore implements IRecipes {
             final boolean adjustInput,
             final List<ItemStack> stacks
     ) {
+        if (recipes == null || recipes.isEmpty() || stacks == null) {
+            return null;
+        }
         int size = recipe.getSize();
-        if (!recipe.require()) {
-            for (BaseMachineRecipe baseMachineRecipe : recipes) {
-                int[] col = new int[size];
-                int[] col1 = new int[size];
-                List<Integer> lst = new ArrayList<>();
-                for (int i = 0; i < size; i++) {
-                    lst.add(i);
-                }
-                List<IInputItemStack> recipeInputList = baseMachineRecipe.input.getInputs();
-                List<Integer> lst1 = new ArrayList<>();
-                for (int j = 0; j < stacks.size(); j++) {
-                    for (int i = 0; i < recipeInputList.size(); i++) {
-                        if (recipeInputList.get(i).matches(stacks.get(j)) && !lst1.contains(i)) {
-                            lst1.add(i);
+        if (stacks.size() < size) {
+            return null;
+        }
+        boolean required = recipe.require();
+        List<BaseMachineRecipe> candidates = RecipeIndex.candidates(recipes, required, stacks, size);
+        if (candidates.isEmpty()) {
+            return null;
+        }
 
+        if (!required) {
+            boolean[] used = new boolean[Math.max(size, 16)];
+            int[] col1 = new int[size];
+            for (int ri = 0, rn = candidates.size(); ri < rn; ri++) {
+                BaseMachineRecipe baseMachineRecipe = candidates.get(ri);
+                List<IInputItemStack> recipeInputList = baseMachineRecipe.input.getInputs();
+                int inLen = recipeInputList.size();
+                if (inLen < size) {
+                    continue;
+                }
+                if (inLen > used.length) {
+                    used = new boolean[inLen];
+                } else {
+                    for (int k = 0; k < inLen; k++) {
+                        used[k] = false;
+                    }
+                }
+                int matched = 0;
+                for (int j = 0; j < size; j++) {
+                    ItemStack st = stacks.get(j);
+                    for (int i = 0; i < inLen; i++) {
+                        if (!used[i] && recipeInputList.get(i).matches(st)) {
+                            used[i] = true;
                             col1[j] = i;
+                            matched++;
                             break;
                         }
                     }
                 }
-                if (lst.size() == lst1.size()) {
-                    for (int j = 0; j < stacks.size(); j++) {
-                        ItemStack stack2 = recipeInputList.get(col1[j]).getInputs().get(0);
-                        col[j] = stack2.getCount();
-                    }
+                if (matched == size) {
                     if (adjustInput) {
-                        for (int j = 0; j < stacks.size(); j++) {
-                            stacks.get(j).setCount(stacks.get(j).getCount() - col[j]);
+                        for (int j = 0; j < size; j++) {
+                            stacks.get(j).setCount(stacks.get(j).getCount() - recipeInputList.get(col1[j]).getAmount());
                         }
                         break;
                     } else {
-                        return new MachineRecipe(baseMachineRecipe, Arrays.stream(col)
-                                .boxed()
-                                .collect(Collectors.toList()));
+                        List<Integer> counts = new ArrayList<>(size);
+                        for (int j = 0; j < size; j++) {
+                            counts.add(recipeInputList.get(col1[j]).getAmount());
+                        }
+                        return new MachineRecipe(baseMachineRecipe, counts);
                     }
                 }
             }
         } else {
-            for (BaseMachineRecipe baseMachineRecipe : recipes) {
+            for (int ri = 0, rn = candidates.size(); ri < rn; ri++) {
+                BaseMachineRecipe baseMachineRecipe = candidates.get(ri);
                 List<IInputItemStack> recipeInputList = baseMachineRecipe.input.getInputs();
-                boolean need = true;
-                for (int i = 0; i < size; i++) {
-
-                    if (!recipeInputList.get(i).matches(stacks.get(i))) {
-                        need = true;
-                        break;
-
-                    }
-
-                    need = false;
-                }
-                if (need) {
+                if (recipeInputList.size() < size) {
                     continue;
                 }
-                List<Integer> integer = new ArrayList<>();
-                for (int j = 0; j < size; j++) {
-                    integer.add(recipeInputList.get(j).getInputs().get(0).getCount());
+                boolean mismatch = false;
+                for (int i = 0; i < size; i++) {
+                    if (!recipeInputList.get(i).matches(stacks.get(i))) {
+                        mismatch = true;
+                        break;
+                    }
+                }
+                if (mismatch) {
+                    continue;
                 }
                 if (adjustInput) {
-                    for (int j = 0; j < stacks.size(); j++) {
+                    for (int j = 0; j < size; j++) {
                         stacks.get(j).setCount(stacks.get(j).getCount() - recipeInputList.get(j).getAmount());
                     }
                     break;
                 }
-                return new MachineRecipe(baseMachineRecipe, integer);
+                List<Integer> counts = new ArrayList<>(size);
+                for (int j = 0; j < size; j++) {
+                    counts.add(recipeInputList.get(j).getAmount());
+                }
+                return new MachineRecipe(baseMachineRecipe, counts);
             }
         }
-
         return null;
     }
 
