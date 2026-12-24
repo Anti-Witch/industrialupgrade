@@ -202,26 +202,23 @@ public abstract class BlockEntityMultiMatter extends BlockEntityElectricMachine 
     }
 
     public void onUnloaded() {
-
-
         super.onUnloaded();
         if (!this.getWorld().isClientSide) {
-            Map<ChunkPos, List<IMatter>> chunkPosListMap = worldMatterMap.get(this.getWorld().dimension());
+            ResourceKey<Level> dim = this.getWorld().dimension();
+            Map<ChunkPos, List<IMatter>> chunkPosListMap = worldMatterMap.get(dim);
             if (chunkPosListMap == null) {
-                chunkPosListMap = new HashMap<>();
-                ChunkPos chunkPos = new ChunkPos(this.getBlockPos().getX() >> 4, this.getBlockPos().getZ() >> 4);
-                List<IMatter> matters = new LinkedList<>();
-                chunkPosListMap.put(chunkPos, matters);
-                worldMatterMap.put(this.getWorld().dimension(), chunkPosListMap);
-            } else {
-                ChunkPos chunkPos = new ChunkPos(this.getBlockPos().getX() >> 4, this.getBlockPos().getZ() >> 4);
-                List<IMatter> matters = chunkPosListMap.get(chunkPos);
-                if (matters == null) {
-                    matters = new LinkedList<>();
-                    chunkPosListMap.put(chunkPos, matters);
-                } else {
-                    matters.remove(this);
+                return;
+            }
+            ChunkPos chunkPos = new ChunkPos(this.getBlockPos().getX() >> 4, this.getBlockPos().getZ() >> 4);
+            List<IMatter> matters = chunkPosListMap.get(chunkPos);
+            if (matters != null) {
+                matters.remove(this);
+                if (matters.isEmpty()) {
+                    chunkPosListMap.remove(chunkPos);
                 }
+            }
+            if (chunkPosListMap.isEmpty()) {
+                worldMatterMap.remove(dim);
             }
         }
     }
