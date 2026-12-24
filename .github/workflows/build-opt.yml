@@ -1,0 +1,39 @@
+name: Build Unofficial Optimized IU (1.21.1)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [opt/1.21.1-unofficial]
+
+jobs:
+  build:
+    name: "Build IndustrialUpgrade-1.21.1-3.4-opt.jar"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Temurin JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: "temurin"
+          cache: "gradle"
+
+      - name: Build with Gradle
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew build --no-daemon --stacktrace
+          else
+            curl -fsSL -o /tmp/gradle.zip "https://services.gradle.org/distributions/gradle-8.10.2-bin.zip"
+            unzip -q -o /tmp/gradle.zip -d /tmp
+            /tmp/gradle-8.10.2/bin/gradle build --no-daemon --stacktrace
+          fi
+
+      - name: Upload built optimized JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: IndustrialUpgrade-1.21.1-3.4-opt
+          path: build/libs/*.jar
