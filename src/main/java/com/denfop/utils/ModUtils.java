@@ -214,80 +214,87 @@ public class ModUtils {
     }
 
     public static boolean areAllDataComponentsEqual(ItemStack stack1, ItemStack stack2) {
-        if (stack1.isEmpty() && stack2.isEmpty()) return true;
-        if (stack1.isEmpty() || stack2.isEmpty()) return false;
-
-        for (DataComponentType<?> type : stack1.getComponents().keySet()) {
-            if (ignoredNbtKeys.contains(type))
-                continue;
-            boolean has1 = stack1.has(type);
-            boolean has2 = stack2.has(type);
-            if (!has1) {
+        if (stack1 == stack2) {
+            return true;
+        }
+        if (stack1.isEmpty()) {
+            return stack2.isEmpty();
+        }
+        if (stack2.isEmpty()) {
+            return false;
+        }
+        DataComponentMap c1 = stack1.getComponents();
+        DataComponentMap c2 = stack2.getComponents();
+        if (c1 == c2) {
+            return true;
+        }
+        if (stack1.getItem() == stack2.getItem()) {
+            net.minecraft.core.component.DataComponentPatch p1 = stack1.getComponentsPatch();
+            net.minecraft.core.component.DataComponentPatch p2 = stack2.getComponentsPatch();
+            if (p1 == p2 || (p1.isEmpty() && p2.isEmpty())) {
+                return true;
+            }
+            if (!p1.isEmpty()) {
+                for (Map.Entry<DataComponentType<?>, Optional<?>> entry : p1.entrySet()) {
+                    DataComponentType<?> type = entry.getKey();
+                    if (ignoredNbtKeys.contains(type) || !stack1.has(type)) {
+                        continue;
+                    }
+                    if (!stack2.has(type) || !Objects.equals(stack1.get(type), stack2.get(type))) {
+                        return false;
+                    }
+                }
+            }
+            if (!p2.isEmpty()) {
+                for (Map.Entry<DataComponentType<?>, Optional<?>> entry : p2.entrySet()) {
+                    DataComponentType<?> type = entry.getKey();
+                    if (ignoredNbtKeys.contains(type) || (!p1.isEmpty() && p1.get(type) != null) || !stack1.has(type)) {
+                        continue;
+                    }
+                    if (!stack2.has(type) || !Objects.equals(stack1.get(type), stack2.get(type))) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+        for (DataComponentType<?> type : c1.keySet()) {
+            if (ignoredNbtKeys.contains(type) || !stack1.has(type)) {
                 continue;
             }
-            if (!has2)
+            if (!stack2.has(type) || !Objects.equals(stack1.get(type), stack2.get(type))) {
                 return false;
-
-            if (has1) {
-                Object comp1 = stack1.get(type);
-                Object comp2 = stack2.get(type);
-
-                if (!comp1.equals(comp2)) return false;
             }
         }
-
         return true;
     }
 
     public static boolean checkNbtEquality(DataComponentMap a, DataComponentMap b) {
         if (a == b) {
             return true;
-        } else {
-            Set<DataComponentType<?>> keysA = a != null ? a.keySet() : Collections.emptySet();
-            Set<DataComponentType<?>> keysB = b != null ? b.keySet() : Collections.emptySet();
-            if (keysA.isEmpty() && keysB.isEmpty()) {
-                return true;
-            }
-            Set<DataComponentType<?>> toCheck = new HashSet<>(Math.max(keysA.size(), keysB.size()));
-            Iterator<DataComponentType<?>> var5 = keysA.iterator();
-
-            DataComponentType<?> key;
-            while (var5.hasNext()) {
-                key = var5.next();
-                if (!ignoredNbtKeys.contains(key)) {
-                    if (!keysB.contains(key)) {
-                        return false;
-                    }
-
-                    toCheck.add(key);
-                }
-            }
-
-            var5 = keysB.iterator();
-
-            while (var5.hasNext()) {
-                key = var5.next();
-                if (!ignoredNbtKeys.contains(key)) {
-                    if (!keysA.contains(key)) {
-                        return false;
-                    }
-
-                    toCheck.add(key);
-                }
-            }
-
-            var5 = toCheck.iterator();
-
-            do {
-                if (!var5.hasNext()) {
-                    return true;
-                }
-
-                key = var5.next();
-            } while (Objects.equals(Objects.requireNonNull(a).get(key), Objects.requireNonNull(b).get(key)));
-
-            return false;
         }
+        Set<DataComponentType<?>> keysA = a != null ? a.keySet() : Collections.emptySet();
+        Set<DataComponentType<?>> keysB = b != null ? b.keySet() : Collections.emptySet();
+        if (keysA.isEmpty() && keysB.isEmpty()) {
+            return true;
+        }
+        for (DataComponentType<?> key : keysA) {
+            if (ignoredNbtKeys.contains(key)) {
+                continue;
+            }
+            if (!keysB.contains(key) || !Objects.equals(a.get(key), b.get(key))) {
+                return false;
+            }
+        }
+        for (DataComponentType<?> key : keysB) {
+            if (ignoredNbtKeys.contains(key)) {
+                continue;
+            }
+            if (!keysA.contains(key)) {
+                return false;
+            }
+        }
+        return true;
     }
 
 
