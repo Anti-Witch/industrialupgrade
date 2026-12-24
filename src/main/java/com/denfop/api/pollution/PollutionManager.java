@@ -259,16 +259,49 @@ public class PollutionManager {
         new PacketPollution(air, soil, player);
     }
 
-    private List<ChunkLevel> collectNearby(Map<ChunkPos, ChunkLevel> source, ChunkPos center, int radius) {
-        List<ChunkLevel> result = new ArrayList<>();
-        for (ChunkLevel chunkLevel : source.values()) {
-            if (chunkLevel == null) {
-                continue;
-            }
+    private static final double[] OPT_TIER_SCALE = {1.0, 10.0, 100.0, 1000.0, 10000.0};
+    private static final LevelPollution[] OPT_LEVELS = LevelPollution.values();
+    private final List<ChunkPos> optMoveOld = new ArrayList<>();
+    private final List<ChunkLevel> optMoveVal = new ArrayList<>();
 
-            ChunkPos pos = chunkLevel.getPos();
-            if (Math.abs(pos.x - center.x) <= radius && Math.abs(pos.z - center.z) <= radius) {
-                result.add(chunkLevel);
+    private static double optToScalar(ChunkLevel lvl) {
+        int ord = lvl.getLevelPollution().ordinal();
+        double sum = 0.0;
+        for (int i = 0; i < ord && i < OPT_TIER_SCALE.length; i++) {
+            sum += 125.0 * OPT_TIER_SCALE[i];
+        }
+        return sum + lvl.getPollution() * OPT_TIER_SCALE[Math.min(ord, OPT_TIER_SCALE.length - 1)];
+    }
+
+    private static void optApplyScalar(ChunkLevel target, double total) {
+        if (total <= 0.0) {
+            target.setLevelPollution(LevelPollution.VERY_LOW);
+            target.setPollution(0.0);
+            return;
+        }
+        double rem = total;
+        for (int i = 0; i < OPT_TIER_SCALE.length; i++) {
+            double tierCap = 125.0 * OPT_TIER_SCALE[i];
+            if (rem < tierCap || i == OPT_TIER_SCALE.length - 1) {
+                target.setLevelPollution(OPT_LEVELS[Math.min(i, OPT_LEVELS.length - 1)]);
+                target.setPollution(rem / OPT_TIER_SCALE[i]);
+                return;
+            }
+            rem -= tierCap;
+        }
+    }
+
+    private List<ChunkLevel> collectNearby(Map<ChunkPos, ChunkLevel> source, ChunkPos center, int radius) {
+        int side = radius * 2 + 1;
+        List<ChunkLevel> result = new ArrayList<>(Math.min(side * side, source.size()));
+        int cx = center.x;
+        int cz = center.z;
+        for (int dz = -radius; dz <= radius; dz++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                ChunkLevel chunkLevel = source.get(new ChunkPos(cx + dx, cz + dz));
+                if (chunkLevel != null) {
+                    result.add(chunkLevel);
+                }
             }
         }
         return result;
@@ -301,74 +334,93 @@ public class PollutionManager {
             return;
         }
 
-        if (ModConfig.COMMON.airPollution.get()) {
-            final Set<Map.Entry<ChunkPos, ChunkLevel>> entries = new HashSet<>(pollutionAir.entrySet());
+        if (ModConfig.COMMON.airPollution.get() && !pollutionAir.isEmpty()) {
             final EnumWindSide windSide = this.wind.getWindSide();
             final Vec2f vector = getVector(windSide);
+            final int vx = (int) vector.x;
+            final int vz = (int) vector.y;
             final EnumTypeWind windLevel = this.wind.getEnumTypeWind();
 
-            for (Map.Entry<ChunkPos, ChunkLevel> entry : entries) {
+            optMoveOld.clear();
+            optMoveVal.clear();
+            for (Map.Entry<ChunkPos, ChunkLevel> entry : pollutionAir.entrySet()) {
                 ChunkLevel chunkLevel = entry.getValue();
                 if (chunkLevel == null) {
                     continue;
                 }
+                if (canChange(windLevel) && calculateDistance(chunkLevel.getDefaultPos(), chunkLevel.getPos()) <= 10.0) {
+                    optMoveOld.add(entry.getKey());
+                    optMoveVal.add(chunkLevel);
+                }
+            }
+            for (int i = 0, n = optMoveOld.size(); i < n; i++) {
+                ChunkPos oldPos = optMoveOld.get(i);
+                ChunkLevel moving = optMoveVal.get(i);
+                if (pollutionAir.get(oldPos) != moving) {
+                    continue;
+                }
+                pollutionAir.remove(oldPos);
+                moving.addChunkPos(vx, vz);
+                ChunkPos newPos = moving.getPos();
+                ChunkLevel existing = pollutionAir.get(newPos);
+                if (existing != null && existing != moving) {
+                    optApplyScalar(existing, optToScalar(existing) + optToScalar(moving));
+                } else {
+                    pollutionAir.put(newPos, moving);
+                }
+                markAirDirty(oldPos);
+                markAirDirty(newPos);
+            }
+        }
 
-                double distance = calculateDistance(chunkLevel.getDefaultPos(), chunkLevel.getPos());
-
-                if (canChange(windLevel) && distance <= 10) {
-                    ChunkPos oldPos = entry.getKey();
-                    pollutionAir.remove(oldPos);
-                    chunkLevel.addChunkPos((int) vector.x, (int) vector.y);
-                    pollutionAir.put(chunkLevel.getPos(), chunkLevel);
-
-                    markAirDirty(oldPos);
-                    markAirDirty(chunkLevel.getPos());
+        if (ModConfig.COMMON.soilPollution.get() && world.getGameTime() % 6000 == 0 && !pollutionSoil.isEmpty()) {
+            Iterator<Map.Entry<ChunkPos, ChunkLevel>> it = pollutionSoil.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<ChunkPos, ChunkLevel> entry = it.next();
+                ChunkLevel chunkLevel = entry.getValue();
+                if (chunkLevel == null) {
+                    it.remove();
+                    continue;
+                }
+                double oldPollution = chunkLevel.getPollution();
+                LevelPollution oldLevel = chunkLevel.getLevelPollution();
+                double nextP = oldPollution * 0.5;
+                chunkLevel.setPollution(nextP);
+                if (nextP < 2 && oldLevel != LevelPollution.VERY_LOW) {
+                    chunkLevel.setPollution(10);
+                    chunkLevel.setLevelPollution(OPT_LEVELS[Math.max(0, oldLevel.ordinal() - 1)]);
+                } else if (oldLevel == LevelPollution.VERY_LOW && nextP < 0.01) {
+                    it.remove();
+                    continue;
+                }
+                if (oldPollution != chunkLevel.getPollution() || oldLevel != chunkLevel.getLevelPollution()) {
+                    markSoilDirty(entry.getKey());
                 }
             }
         }
 
-        if (ModConfig.COMMON.soilPollution.get() && world.getGameTime() % 6000 == 0) {
-            for (Map.Entry<ChunkPos, ChunkLevel> entry : pollutionSoil.entrySet()) {
+        if (ModConfig.COMMON.airPollution.get() && world.getGameTime() % 6000 == 0 && !pollutionAir.isEmpty()) {
+            Iterator<Map.Entry<ChunkPos, ChunkLevel>> it = pollutionAir.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<ChunkPos, ChunkLevel> entry = it.next();
                 ChunkLevel chunkLevel = entry.getValue();
-                if (chunkLevel != null) {
-                    double oldPollution = chunkLevel.getPollution();
-                    LevelPollution oldLevel = chunkLevel.getLevelPollution();
-
-                    chunkLevel.setPollution(chunkLevel.getPollution() / 2);
-                    if (chunkLevel.getPollution() < 2 && chunkLevel.getLevelPollution() != LevelPollution.VERY_LOW) {
-                        chunkLevel.setPollution(10);
-                        chunkLevel.setLevelPollution(LevelPollution.values()[Math.max(
-                                0,
-                                chunkLevel.getLevelPollution().ordinal() - 1
-                        )]);
-                    }
-
-                    if (oldPollution != chunkLevel.getPollution() || oldLevel != chunkLevel.getLevelPollution()) {
-                        markSoilDirty(entry.getKey());
-                    }
+                if (chunkLevel == null) {
+                    it.remove();
+                    continue;
                 }
-            }
-        }
-
-        if (ModConfig.COMMON.airPollution.get() && world.getGameTime() % 6000 == 0) {
-            for (Map.Entry<ChunkPos, ChunkLevel> entry : pollutionAir.entrySet()) {
-                ChunkLevel chunkLevel = entry.getValue();
-                if (chunkLevel != null) {
-                    double oldPollution = chunkLevel.getPollution();
-                    LevelPollution oldLevel = chunkLevel.getLevelPollution();
-
-                    chunkLevel.setPollution(chunkLevel.getPollution() / 2);
-                    if (chunkLevel.getPollution() < 2 && chunkLevel.getLevelPollution() != LevelPollution.VERY_LOW) {
-                        chunkLevel.setPollution(10);
-                        chunkLevel.setLevelPollution(LevelPollution.values()[Math.max(
-                                0,
-                                chunkLevel.getLevelPollution().ordinal() - 1
-                        )]);
-                    }
-
-                    if (oldPollution != chunkLevel.getPollution() || oldLevel != chunkLevel.getLevelPollution()) {
-                        markAirDirty(entry.getKey());
-                    }
+                double oldPollution = chunkLevel.getPollution();
+                LevelPollution oldLevel = chunkLevel.getLevelPollution();
+                double nextP = oldPollution * 0.5;
+                chunkLevel.setPollution(nextP);
+                if (nextP < 2 && oldLevel != LevelPollution.VERY_LOW) {
+                    chunkLevel.setPollution(10);
+                    chunkLevel.setLevelPollution(OPT_LEVELS[Math.max(0, oldLevel.ordinal() - 1)]);
+                } else if (oldLevel == LevelPollution.VERY_LOW && nextP < 0.01) {
+                    it.remove();
+                    continue;
+                }
+                if (oldPollution != chunkLevel.getPollution() || oldLevel != chunkLevel.getLevelPollution()) {
+                    markAirDirty(entry.getKey());
                 }
             }
         }
