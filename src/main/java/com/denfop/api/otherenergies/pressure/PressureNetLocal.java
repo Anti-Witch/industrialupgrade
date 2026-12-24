@@ -3,6 +3,7 @@ package com.denfop.api.otherenergies.pressure;
 
 import com.denfop.api.otherenergies.common.InfoTile;
 import com.denfop.config.ModConfig;
+import com.denfop.utils.opt.OtherNetReverseIndex;
 import com.denfop.world.WorldBaseGen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -15,6 +16,7 @@ public class PressureNetLocal implements IPressureNet {
 
     final PressureTickList<PressureTick<IPressureSource, PressurePath>> senderPath = new PressureTickList<>();
     private final Map<BlockPos, IPressureTile> chunkCoordinatesTileMap;
+    private final OtherNetReverseIndex<PressureTick<IPressureSource, PressurePath>> optReverse = new OtherNetReverseIndex<>();
     List<IPressureSource> sourceToUpdateList = new ArrayList<>();
     private int tick;
 
@@ -40,6 +42,7 @@ public class PressureNetLocal implements IPressureNet {
 
         for (PressureTick<IPressureSource, PressurePath> ticks : this.senderPath) {
             if (ticks.getSource() == par1) {
+                this.optReverse.unlink(ticks);
                 if (ticks.getList() != null) {
                     for (PressurePath PressurePath : ticks.getList()) {
                         PressurePath.target.getEnergyTickList().remove(ticks.getSource());
@@ -54,12 +57,14 @@ public class PressureNetLocal implements IPressureNet {
 
     public void remove(final IPressureSource par1) {
         final PressureTick<IPressureSource, PressurePath> energyTick = this.senderPath.removeSource(par1);
-        if (energyTick != null)
+        if (energyTick != null) {
+            this.optReverse.unlink(energyTick);
             if (energyTick.getList() != null) {
                 for (PressurePath PressurePath : energyTick.getList()) {
                     PressurePath.target.getEnergyTickList().remove(energyTick.getSource());
                 }
             }
+        }
     }
 
 
@@ -69,6 +74,7 @@ public class PressureNetLocal implements IPressureNet {
         }
 
         for (PressureTick<IPressureSource, PressurePath> IEnergySource : par1) {
+            this.optReverse.unlink(IEnergySource);
             if (IEnergySource.getList() != null) {
                 for (PressurePath PressurePath : IEnergySource.getList()) {
                     PressurePath.target.getEnergyTickList().remove(IEnergySource.getSource());
@@ -92,30 +98,15 @@ public class PressureNetLocal implements IPressureNet {
     }
 
     public List<PressureTick<IPressureSource, PressurePath>> getSources(final IPressureAcceptor par1) {
-        if (par1 instanceof IPressureSink) {
-            List<PressureTick<IPressureSource, PressurePath>> list = new LinkedList<>();
-            for (PressureTick<IPressureSource, PressurePath> energyTicks : senderPath) {
-                if (((IPressureSink) par1).getEnergyTickList().contains(energyTicks.getSource())) {
-                    list.add(energyTicks);
-                }
-            }
-            return list;
-        } else {
-            if (par1 instanceof IPressureConductor) {
-                List<PressureTick<IPressureSource, PressurePath>> list = new LinkedList<>();
-                for (PressureTick<IPressureSource, PressurePath> energyTicks : senderPath) {
-                    if (energyTicks.getConductors().contains(par1)) {
-                        list.add(energyTicks);
-                    }
-                }
-                return new ArrayList<>(list);
-            }
-            return Collections.emptyList();
+        if (par1 instanceof IPressureSink || par1 instanceof IPressureConductor) {
+            return this.optReverse.getCopy(par1);
         }
+        return Collections.emptyList();
     }
 
 
     public void clear() {
+        this.optReverse.clear();
         this.senderPath.clear();
     }
 
@@ -200,6 +191,7 @@ public class PressureNetLocal implements IPressureNet {
 
 
     public void onUnload() {
+        this.optReverse.clear();
         this.senderPath.clear();
         this.chunkCoordinatesTileMap.clear();
     }
@@ -240,8 +232,9 @@ public class PressureNetLocal implements IPressureNet {
     }
 
     public Tuple<List<PressurePath>, LinkedList<IPressureConductor>> discover(final IPressureSource emitter, final PressureTick<IPressureSource, PressurePath> tick) {
-        final LinkedList<IPressureTile> tileEntitiesToCheck = new LinkedList<>();
-        List<PressurePath> energyPaths = new LinkedList<>();
+        this.optReverse.beginTick(tick);
+        final ArrayDeque<IPressureTile> tileEntitiesToCheck = new ArrayDeque<>();
+        final List<PressurePath> energyPaths = new ArrayList<>();
         long id = WorldBaseGen.random.nextLong();
         emitter.setId(id);
         tileEntitiesToCheck.push(emitter);
@@ -249,19 +242,22 @@ public class PressureNetLocal implements IPressureNet {
         while (!tileEntitiesToCheck.isEmpty()) {
             final IPressureTile currentTileEntity = tileEntitiesToCheck.pop();
             final List<InfoTile<IPressureTile>> validReceivers = this.getValidReceivers(currentTileEntity);
-            for (final InfoTile<IPressureTile> validReceiver : validReceivers) {
-                if (validReceiver.tileEntity != emitter && validReceiver.tileEntity.getIdNetwork() != id) {
-                    validReceiver.tileEntity.setId(id);
-                    if (validReceiver.tileEntity instanceof IPressureSink) {
-                        energyPaths.add(new PressurePath((IPressureSink) validReceiver.tileEntity, validReceiver.direction));
-                    }
+            for (int i = 0, n = validReceivers.size(); i < n; i++) {
+                final InfoTile<IPressureTile> validReceiver = validReceivers.get(i);
+                final IPressureTile next = validReceiver.tileEntity;
+                if (next == emitter || next.getIdNetwork() == id) {
+                    continue;
+                }
+                next.setId(id);
+                if (next instanceof IPressureSink sink) {
+                    energyPaths.add(new PressurePath(sink, validReceiver.direction));
                 }
             }
         }
-        energyPaths = new ArrayList<>(energyPaths);
-        for (PressurePath energyPath : energyPaths) {
+        for (int i = 0, n = energyPaths.size(); i < n; i++) {
+            PressurePath energyPath = energyPaths.get(i);
             energyPath.target.getEnergyTickList().add(tick.getSource());
-
+            this.optReverse.register(tick, energyPath.target);
         }
         return new Tuple<>(energyPaths, set);
     }
@@ -325,29 +321,29 @@ public class PressureNetLocal implements IPressureNet {
     }
 
     public void onTileEntityAdded(final IPressureAcceptor tile) {
-        final LinkedList<IPressureTile> tileEntitiesToCheck = new LinkedList<>();
-        tileEntitiesToCheck.add(tile);
+        final ArrayDeque<IPressureTile> tileEntitiesToCheck = new ArrayDeque<>();
+        tileEntitiesToCheck.push(tile);
         long id = WorldBaseGen.random.nextLong();
-        this.sourceToUpdateList = new LinkedList<>();
+        final List<IPressureSource> updates = new ArrayList<>();
         while (!tileEntitiesToCheck.isEmpty()) {
             final IPressureTile currentTileEntity = tileEntitiesToCheck.pop();
             final List<InfoTile<IPressureTile>> validReceivers = currentTileEntity.getValidReceivers();
-            for (final InfoTile<IPressureTile> validReceiver : validReceivers) {
-                if (validReceiver.tileEntity != tile && validReceiver.tileEntity.getIdNetwork() != id) {
-                    validReceiver.tileEntity.setId(id);
-                    if (validReceiver.tileEntity instanceof IPressureSource) {
-                        this.sourceToUpdateList.add((IPressureSource) validReceiver.tileEntity);
-                        continue;
-                    }
-
-                    if (validReceiver.tileEntity instanceof IPressureConductor) {
-                        tileEntitiesToCheck.push(validReceiver.tileEntity);
-
-                    }
+            for (int i = 0, n = validReceivers.size(); i < n; i++) {
+                final IPressureTile next = validReceivers.get(i).tileEntity;
+                if (next == tile || next.getIdNetwork() == id) {
+                    continue;
+                }
+                next.setId(id);
+                if (next instanceof IPressureSource src) {
+                    updates.add(src);
+                    continue;
+                }
+                if (next instanceof IPressureConductor) {
+                    tileEntitiesToCheck.push(next);
                 }
             }
         }
-        this.sourceToUpdateList = new ArrayList<>(sourceToUpdateList);
+        this.sourceToUpdateList = updates;
     }
 
 
