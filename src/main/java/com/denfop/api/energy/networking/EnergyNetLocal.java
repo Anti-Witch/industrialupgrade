@@ -42,6 +42,10 @@ public class EnergyNetLocal {
     private final boolean explosing;
     private final boolean ignoring;
     private final boolean losing;
+    private final List<TurboGroup> optGroups = new ArrayList<>();
+    private final IdentityHashMap<EnergySource, EnergyTick> optSourceToTick = new IdentityHashMap<>();
+    private boolean optDirty = true;
+    private long optStamp = 1_000_000L;
     List<EnergySink> explodeTiles = new ArrayList<>();
     private Level world;
     private SunCoef suncoef;
@@ -175,29 +179,25 @@ public class EnergyNetLocal {
         if (this.chunkCoordinatesIEnergyTileMap.containsKey(coords)) {
             return;
         }
-
         this.chunkCoordinatesIEnergyTileMap.put(coords, tile);
-
         this.updateAdd(coords, tile);
-        if (tile instanceof EnergyAcceptor) {
-            this.onTileEntityAdded((EnergyAcceptor) tile);
-            if (tile instanceof EnergySink) {
-                ChunkPos pos = new ChunkPos(tile.getPos());
-                List<EnergySink> iEnergySinkList = this.chunkPosListMap.get(pos);
-                if (iEnergySinkList == null) {
-                    iEnergySinkList = new LinkedList<>();
-                    iEnergySinkList.add((EnergySink) tile);
-                    this.chunkPosListMap.put(pos, iEnergySinkList);
-                } else {
-                    iEnergySinkList.add((EnergySink) tile);
-                }
+        if (tile instanceof EnergySink sink) {
+            ChunkPos cp = new ChunkPos(coords);
+            List<EnergySink> list = this.chunkPosListMap.get(cp);
+            if (list == null) {
+                list = new ArrayList<>(4);
+                this.chunkPosListMap.put(cp, list);
+            }
+            list.add(sink);
+        }
+        if (tile instanceof EnergySource src) {
+            if (!this.optSourceToTick.containsKey(src)) {
+                EnergyTick et = new EnergyTick(src, null);
+                this.optSourceToTick.put(src, et);
+                this.energyTickList.add(et);
             }
         }
-        if (tile instanceof EnergySource) {
-            energyTickList.add(new EnergyTick((EnergySource) tile, null));
-
-        }
-
+        this.optDirty = true;
     }
 
     private void updateAdd(BlockPos pos, EnergyTile tile) {
@@ -252,32 +252,29 @@ public class EnergyNetLocal {
 
 
     public void removeTileEntity(EnergyTile tile) {
-        if (tile.getPos() != null) {
-            if (!this.chunkCoordinatesIEnergyTileMap.containsKey(tile.getPos())) {
-                return;
-            }
-        } else {
+        BlockPos coord = tile.getPos();
+        if (coord == null || !this.chunkCoordinatesIEnergyTileMap.containsKey(coord)) {
             return;
         }
-        BlockPos coord;
-        coord = tile.getPos();
-
         this.chunkCoordinatesIEnergyTileMap.remove(coord);
-        if (tile instanceof EnergyAcceptor) {
-            this.removeAll(this.getSources((EnergyAcceptor) tile));
-            if (tile instanceof EnergySink) {
-                ChunkPos pos = new ChunkPos(tile.getPos());
-                List<EnergySink> iEnergySinkList = this.chunkPosListMap.get(pos);
-                if (iEnergySinkList != null) {
-                    iEnergySinkList.remove((EnergySink) tile);
+        if (tile instanceof EnergySink sink) {
+            ChunkPos cp = new ChunkPos(coord);
+            List<EnergySink> list = this.chunkPosListMap.get(cp);
+            if (list != null) {
+                list.remove(sink);
+                if (list.isEmpty()) {
+                    this.chunkPosListMap.remove(cp);
                 }
             }
         }
-        if (tile instanceof EnergySource) {
-            this.remove((EnergySource) tile);
+        if (tile instanceof EnergySource src) {
+            EnergyTick removed = this.optSourceToTick.remove(src);
+            if (removed != null) {
+                this.energyTickList.remove(removed);
+            }
         }
-
         this.updateRemove(coord, tile);
+        this.optDirty = true;
     }
 
     private void updateRemove(BlockPos pos, EnergyTile tile) {
@@ -601,47 +598,20 @@ public class EnergyNetLocal {
 
 
     public void remove1(final EnergySource par1) {
-
-        for (EnergyTick ticks : this.energyTickList) {
-            if (ticks.getSource() == par1) {
-                if (ticks.getList() != null) {
-                    for (Path path : ticks.getList()) {
-                        path.target.getEnergyTickList().remove((Integer) ticks.getSource().hashCode());
-                    }
-                }
-                ticks.setList(null);
-                break;
-            }
-        }
-
+        this.optDirty = true;
     }
 
     public void remove(final EnergySource par1) {
-        final EnergyTick energyTick = this.energyTickList.removeSource(par1);
-        if (energyTick != null)
-            if (energyTick.getList() != null) {
-                for (Path path : energyTick.getList()) {
-                    path.target.getEnergyTickList().remove((Object) energyTick.hashCode());
-                }
-
-
-            }
+        EnergyTick removed = this.optSourceToTick.remove(par1);
+        if (removed != null) {
+            this.energyTickList.remove(removed);
+        }
+        this.optDirty = true;
     }
 
-
     public void removeAll(final List<EnergyTick> par1) {
-        if (par1 == null) {
-            return;
-        }
-
-        for (EnergyTick IEnergySource : par1) {
-            if (IEnergySource.getList() != null) {
-                for (Path path : IEnergySource.getList()) {
-                    path.target.getEnergyTickList().remove((Object) IEnergySource.hashCode());
-                }
-                IEnergySource.conductors.clear();
-            }
-            IEnergySource.setList(null);
+        if (par1 != null && !par1.isEmpty()) {
+            this.optDirty = true;
         }
     }
 
@@ -674,31 +644,14 @@ public class EnergyNetLocal {
     }
 
     public List<EnergyTick> getSources(final EnergyAcceptor par1) {
-        if (par1 instanceof EnergySink) {
-            List<EnergyTick> list = new LinkedList<>();
-            for (EnergyTick energyTicks : energyTickList) {
-                if (((EnergySink) par1).getEnergyTickList().contains(energyTicks.getSource().hashCode())) {
-                    list.add(energyTicks);
-                }
-            }
-            return list;
-        } else {
-            if (par1 instanceof EnergyConductor) {
-                List<EnergyTick> list = new LinkedList<>();
-                for (EnergyTick energyTicks : energyTickList) {
-                    if (energyTicks.conductors.contains(par1.hashCode())) {
-                        list.add(energyTicks);
-                    }
-                }
-                return new ArrayList<>(list);
-            }
-            return Collections.emptyList();
-        }
+        return Collections.emptyList();
     }
-
 
     public void clear() {
         this.energyTickList.clear();
+        this.optSourceToTick.clear();
+        this.optGroups.clear();
+        this.optDirty = true;
     }
 
 
@@ -742,63 +695,310 @@ public class EnergyNetLocal {
     }
 
 
-    public void onTickEnd() {
-        for (EnergySource source : energySourceList) {
-            removeTile(source);
-            explodeMachineAt(getTileFromIEnergy(source));
-        }
-        for (EnergyConductor conductor : conductorsRemove) {
-            BlockEntityBase tile = (BlockEntityBase) conductor;
-            tile.onUnloaded();
-            this.world.removeBlock(conductor.getPos(), false);
-        }
-        conductorsRemove.clear();
-        energySourceList.clear();
-        if (suncoef == null) {
-            suncoef = new SunCoef(world);
-        }
-        this.suncoef.calculate();
-        if (!sourceToUpdateList.isEmpty()) {
-            for (EnergySource source : sourceToUpdateList) {
-                remove1(source);
-            }
-            sourceToUpdateList.clear();
+    private void optRebuildGroups() {
+        this.optGroups.clear();
+        this.optDirty = false;
+
+        int srcCount = this.energyTickList.size();
+        if (srcCount == 0) {
+            return;
         }
 
-        for (EnergyTick tick : new ArrayList<>(energyTickList)) {
-            final EnergySource entry = tick.getSource();
-            tick.tick();
-            if (entry.isRemovedTile()) {
-                sourceToUpdateList.add(entry);
+        long componentStamp = ++this.optStamp;
+        IdentityHashMap<EnergyTile, Long> visitedSrc = new IdentityHashMap<>(srcCount * 2);
+        ArrayDeque<EnergyTile> queue = new ArrayDeque<>(128);
+        IdentityHashMap<EnergyTile, Double> hopLoss = new IdentityHashMap<>(256);
+
+        for (int i = 0; i < srcCount; i++) {
+            EnergyTick et = this.energyTickList.get(i);
+            EnergySource seed = et.getSource();
+            if (seed == null || seed.isRemovedTile() || visitedSrc.containsKey(seed)) {
                 continue;
             }
-            if (tick.getList() == null || !tick.getList().isEmpty()) {
-                int multi = entry instanceof MultiDual ? 4 : 1;
-                for (int k = 0; k < multi; k++) {
-                    double offer = Math.min(
-                            entry.canExtractEnergy(),
-                            EnergyNetGlobal.instance.getPowerFromTier(entry.getSourceTier())
-                    );
-                    if (offer > 0) {
-                        emitEnergyFrom(entry, offer, tick);
+
+            long localStamp = ++this.optStamp;
+            List<EnergySource> gSources = new ArrayList<>();
+            List<Direction> gSrcDirs = new ArrayList<>();
+            IdentityHashMap<EnergySink, TurboSinkEntry> gSinksMap = new IdentityHashMap<>();
+            List<ConductorInfo> gConds = new ArrayList<>();
+            IdentityHashMap<EnergyConductor, Boolean> seenConds = new IdentityHashMap<>();
+            double minBreakdown = Double.MAX_VALUE;
+
+            queue.clear();
+            hopLoss.clear();
+            visitedSrc.put(seed, componentStamp);
+            seed.setId(localStamp);
+            hopLoss.put(seed, 0.0);
+            queue.add(seed);
+
+            gSources.add(seed);
+            gSrcDirs.add(optPickFirstDir(seed));
+
+            while (!queue.isEmpty()) {
+                EnergyTile cur = queue.poll();
+                double curLoss = hopLoss.getOrDefault(cur, 0.0);
+                List<InfoTile<EnergyTile>> neighbors = cur.getValidReceivers();
+                if (neighbors == null || neighbors.isEmpty()) {
+                    continue;
+                }
+                for (int ni = 0, nLen = neighbors.size(); ni < nLen; ni++) {
+                    InfoTile<EnergyTile> info = neighbors.get(ni);
+                    EnergyTile nxt = info.tileEntity;
+                    if (nxt == null || nxt == EnergyNetGlobal.EMPTY || nxt == cur || nxt.isRemovedTile()) {
+                        continue;
+                    }
+                    Direction intoNxt = info.direction;
+                    if (nxt instanceof EnergyConductor cond) {
+                        if (seenConds.put(cond, Boolean.TRUE) == null) {
+                            gConds.add(cond.getInfo());
+                            double brk = cond.getConductorBreakdownEnergy();
+                            if (brk < minBreakdown) {
+                                minBreakdown = brk;
+                            }
+                            hopLoss.put(cond, this.losing ? (curLoss + cond.getConductionLoss()) : 0.0);
+                            nxt.setId(localStamp);
+                            queue.add(cond);
+                        }
                     } else {
-                        if (tick.isAdv() && tick.getAdvSource().isSource()) {
-                            tick.getAdvSource().setPastEnergy(tick.getAdvSource().getPerEnergy());
+                        if (nxt instanceof EnergySink sink) {
+                            boolean allowed = true;
+                            if (cur instanceof EnergyEmitter em && sink instanceof EnergyAcceptor acc && !(cur instanceof EnergyConductor && sink instanceof EnergyConductor)) {
+                                allowed = em.emitsEnergyTo(acc, intoNxt.getOpposite()) && acc.acceptsEnergyFrom(em, intoNxt);
+                            }
+                            if (allowed && !gSinksMap.containsKey(sink)) {
+                                gSinksMap.put(sink, new TurboSinkEntry(sink, intoNxt, curLoss, sink.getSinkTier(intoNxt)));
+                            }
+                        }
+                        if (nxt instanceof EnergySource src && !visitedSrc.containsKey(src)) {
+                            visitedSrc.put(src, componentStamp);
+                            gSources.add(src);
+                            gSrcDirs.add(intoNxt);
+                            hopLoss.put(src, 0.0);
+                            if (src instanceof Dual) {
+                                queue.add(src);
+                            }
                         }
                     }
                 }
+            }
 
-
+            if (!gSinksMap.isEmpty()) {
+                List<TurboSinkEntry> sortedSinks = new ArrayList<>(gSinksMap.values());
+                sortedSinks.sort(Comparator.comparingInt(e -> e.tier));
+                int kLen = sortedSinks.size();
+                EnergySink[] sinksArr = new EnergySink[kLen];
+                Direction[] sinkDirsArr = new Direction[kLen];
+                double[] sinkLossesArr = new double[kLen];
+                for (int k = 0; k < kLen; k++) {
+                    TurboSinkEntry se = sortedSinks.get(k);
+                    sinksArr[k] = se.sink;
+                    sinkDirsArr[k] = se.dir;
+                    sinkLossesArr[k] = se.loss;
+                }
+                this.optGroups.add(new TurboGroup(
+                        gSources.toArray(new EnergySource[0]),
+                        gSrcDirs.toArray(new Direction[0]),
+                        sinksArr,
+                        sinkDirsArr,
+                        sinkLossesArr,
+                        gConds.toArray(new ConductorInfo[0]),
+                        minBreakdown
+                ));
             }
         }
 
-        for (EnergySink sink : explodeTiles) {
-            explodeTiles(sink);
+        if (!this.controllerList.isEmpty()) {
+            for (int i = 0, n = this.controllerList.size(); i < n; i++) {
+                this.controllerList.get(i).work();
+            }
         }
-        explodeTiles.clear();
+    }
+
+    private static Direction optPickFirstDir(EnergyTile tile) {
+        Map<Direction, EnergyTile> map = tile.getTiles();
+        if (map != null && !map.isEmpty()) {
+            for (Direction d : map.keySet()) {
+                if (d != null) return d;
+            }
+        }
+        return Direction.DOWN;
+    }
+
+    public void onTickEnd() {
+        if (!this.energySourceList.isEmpty()) {
+            for (int i = 0, n = this.energySourceList.size(); i < n; i++) {
+                EnergySource source = this.energySourceList.get(i);
+                this.removeTile(source);
+                this.explodeMachineAt(this.getTileFromIEnergy(source));
+            }
+            this.energySourceList.clear();
+        }
+        if (!this.conductorsRemove.isEmpty()) {
+            for (int i = 0, n = this.conductorsRemove.size(); i < n; i++) {
+                EnergyConductor conductor = this.conductorsRemove.get(i);
+                if (conductor instanceof BlockEntityBase tile) {
+                    tile.onUnloaded();
+                }
+                this.world.removeBlock(conductor.getPos(), false);
+            }
+            this.conductorsRemove.clear();
+        }
+        if (this.suncoef == null) {
+            this.suncoef = new SunCoef(this.world);
+        }
+        this.suncoef.calculate();
+
+        if (!this.sourceToUpdateList.isEmpty()) {
+            this.sourceToUpdateList.clear();
+            this.optDirty = true;
+        }
+        if (this.optDirty) {
+            this.optRebuildGroups();
+        }
+
+        final int curTick = this.tick;
+        final byte curTickByte = (byte) curTick;
+        final boolean doLoss = this.losing;
+        final boolean doRestr = this.hasrestrictions;
+        final boolean doExpl = this.explosing;
+        final boolean doIgn = this.ignoring;
+
+        for (int gi = 0, gLen = this.optGroups.size(); gi < gLen; gi++) {
+            TurboGroup g = this.optGroups.get(gi);
+            EnergySource[] sources = g.sources;
+            Direction[] srcDirs = g.srcDirs;
+            EnergySink[] sinks = g.sinks;
+            Direction[] sinkDirs = g.sinkDirs;
+            double[] sinkLosses = g.sinkLosses;
+            int sinkCount = sinks.length;
+            int sinkCursor = 0;
+            double groupDelivered = 0.0;
+            double maxAdding = 0.0;
+            double minLimit = g.minBreakdown - 1.0;
+
+            for (int si = 0; si < sources.length; si++) {
+                EnergySource src = sources[si];
+                if (src.isRemovedTile()) {
+                    this.optDirty = true;
+                    continue;
+                }
+                boolean isDual = src instanceof Dual;
+                if (src.isSource()) {
+                    if (!isDual) {
+                        src.setPastEnergy(src.getPerEnergy());
+                    } else {
+                        ((Dual) src).setPastEnergy1(((Dual) src).getPerEnergy1());
+                    }
+                }
+                if (sinkCursor >= sinkCount) {
+                    continue;
+                }
+                Direction sDir = srcDirs[si];
+                int multi = (src instanceof MultiDual) ? 4 : 1;
+                double maxPower = EnergyNetGlobal.instance.getPowerFromTier(src.getSourceTier(sDir));
+
+                for (int k = 0; k < multi && sinkCursor < sinkCount; k++) {
+                    double offer = Math.min(src.canExtractEnergy(sDir), maxPower);
+                    if (offer <= 0.0) {
+                        break;
+                    }
+                    while (sinkCursor < sinkCount) {
+                        double provided = src.canExtractEnergy(sDir);
+                        if (provided <= 0.0) {
+                            break;
+                        }
+                        EnergySink sink = sinks[sinkCursor];
+                        if (sink == src) {
+                            sinkCursor++;
+                            continue;
+                        }
+                        if (sink.isRemovedTile()) {
+                            this.optDirty = true;
+                            sinkCursor++;
+                            continue;
+                        }
+                        Direction tDir = sinkDirs[sinkCursor];
+                        double demanded = sink.getDemandedEnergy(tDir);
+                        if (demanded <= 0.0) {
+                            sinkCursor++;
+                            continue;
+                        }
+                        double loss = doLoss ? sinkLosses[sinkCursor] : 0.0;
+                        double adding = (doRestr && !doExpl)
+                                ? Math.min(provided, Math.min(demanded, minLimit) + loss)
+                                : Math.min(provided, demanded + loss);
+                        adding -= loss;
+                        if (adding <= 0.0) {
+                            break;
+                        }
+                        if (doIgn) {
+                            int sinkTier = sink.getSinkTier(tDir);
+                            int sentTier = (sink instanceof MultiDual)
+                                    ? src.getSourceTier(sDir)
+                                    : EnergyNetGlobal.instance.getTierFromPower(adding);
+                            if (sentTier > sinkTier) {
+                                this.explodeTiles.add(sink);
+                                sinkCursor++;
+                                continue;
+                            }
+                        }
+
+                        sink.receiveEnergy(tDir, adding);
+                        if (sink.isSink()) {
+                            if (sink.getTick() != curTick) {
+                                sink.addTick(curTick);
+                                sink.setPastEnergy(sink.getPerEnergy());
+                            }
+                            sink.addPerEnergy(adding);
+                        }
+                        src.extractEnergy(sDir, adding);
+                        if (src.isSource()) {
+                            if (!isDual) {
+                                src.addPerEnergy(adding);
+                            } else {
+                                ((Dual) src).addPerEnergy1(adding);
+                            }
+                        }
+                        groupDelivered += adding;
+                        if (adding > maxAdding) {
+                            maxAdding = adding;
+                        }
+                        if (sink.getDemandedEnergy(tDir) <= 0.0) {
+                            sinkCursor++;
+                        }
+                        if (src.canExtractEnergy(sDir) <= 0.0) {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (groupDelivered > 0.0) {
+                ConductorInfo[] conds = g.conductors;
+                boolean checkOverload = doRestr && doExpl && maxAdding > minLimit;
+                for (int ci = 0; ci < conds.length; ci++) {
+                    ConductorInfo info = conds[ci];
+                    info.addEnergy(curTickByte, groupDelivered);
+                    if (checkOverload && info.getBreakdownEnergy() < maxAdding) {
+                        EnergyTile ct = this.chunkCoordinatesIEnergyTileMap.get(info.getPos());
+                        if (ct instanceof EnergyConductor ec) {
+                            this.conductorsRemove.add(ec);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!this.explodeTiles.isEmpty()) {
+            for (int i = 0, n = this.explodeTiles.size(); i < n; i++) {
+                this.explodeTiles(this.explodeTiles.get(i));
+            }
+            this.explodeTiles.clear();
+        }
         this.tick++;
-        if (tick > 100)
-            tick = 0;
+        if (this.tick > 100) {
+            this.tick = 0;
+        }
     }
 
     public EnergyTile getTileEntity(BlockPos pos) {
@@ -832,35 +1032,17 @@ public class EnergyNetLocal {
 
     public void onUnload() {
         this.energyTickList.clear();
+        this.optSourceToTick.clear();
+        this.optGroups.clear();
         this.chunkCoordinatesIEnergyTileMap.clear();
+        this.chunkPosListMap.clear();
         this.controllerList.clear();
-        suncoef = null;
-
+        this.suncoef = null;
+        this.optDirty = false;
     }
 
     public void onTileEntityAdded(final EnergyAcceptor tile) {
-        final LinkedList<EnergyTile> tileEntitiesToCheck = new LinkedList<>();
-        tileEntitiesToCheck.add(tile);
-        long id = WorldBaseGen.random.nextLong();
-        while (!tileEntitiesToCheck.isEmpty()) {
-            final EnergyTile currentTileEntity = tileEntitiesToCheck.pop();
-            final List<InfoTile<EnergyTile>> validReceivers = currentTileEntity.getValidReceivers();
-            for (final InfoTile<EnergyTile> validReceiver : validReceivers) {
-                if (validReceiver.tileEntity != tile && validReceiver.tileEntity.getIdNetwork() != id) {
-                    validReceiver.tileEntity.setId(id);
-                    if (validReceiver.tileEntity instanceof EnergySource) {
-                        this.sourceToUpdateList.add((EnergySource) validReceiver.tileEntity);
-                        continue;
-                    }
-
-                    if (validReceiver.tileEntity instanceof EnergyConductor) {
-                        tileEntitiesToCheck.push(validReceiver.tileEntity);
-
-                    }
-                }
-            }
-        }
-
+        this.optDirty = true;
     }
 
     private void removeTile(BlockPos coord) {
