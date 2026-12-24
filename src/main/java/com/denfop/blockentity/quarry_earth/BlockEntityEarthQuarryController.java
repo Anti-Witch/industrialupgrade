@@ -11,6 +11,7 @@ import com.denfop.containermenu.ContainerMenuBase;
 import com.denfop.containermenu.ContainerMenuEarthController;
 import com.denfop.network.IUpdatableTileEvent;
 import com.denfop.network.packet.CustomPacketBuffer;
+import com.denfop.utils.opt.FastUniqueChunkList;
 import com.denfop.register.InitMultiBlockSystem;
 import com.denfop.screen.ScreenEarthController;
 import com.denfop.screen.ScreenIndustrialUpgrade;
@@ -29,7 +30,7 @@ import java.util.*;
 
 public class BlockEntityEarthQuarryController extends BlockEntityMultiBlockBase implements IEarthQuarry, IUpdatableTileEvent {
 
-    public static List<ChunkPos> chunkPos = new LinkedList<>();
+    public static List<ChunkPos> chunkPos = new FastUniqueChunkList();
     public static Random random = new Random();
     public final Energy energy;
     public List<IEarthChest> earthChestList = new ArrayList<>();
