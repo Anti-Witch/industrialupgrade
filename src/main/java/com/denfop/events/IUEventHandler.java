@@ -17,6 +17,11 @@ import com.denfop.api.space.rovers.api.IRoversItem;
 import com.denfop.api.space.upgrades.SpaceUpgradeSystem;
 import com.denfop.api.space.upgrades.info.SpaceUpgradeItemInform;
 import com.denfop.blockentity.base.BlockEntityBase;
+import com.denfop.blockentity.lightning_rod.BlockEntityLightningRodController;
+import com.denfop.blockentity.quarry_earth.BlockEntityEarthQuarryController;
+import com.denfop.utils.opt.RecipeIndex;
+import com.denfop.world.WorldGenGas;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import com.denfop.blockentity.lightning_rod.IController;
 import com.denfop.blockentity.mechanism.BlockEntityPalletGenerator;
 import com.denfop.blockentity.transport.tiles.BlockEntityMultiCable;
@@ -160,10 +165,7 @@ public class IUEventHandler {
         if (level.getGameTime() % 20 != 0) {
             return;
         }
-        LevelEntityGetter<Entity> iterable = (level).getEntities();
-        List<Entity> list = StreamSupport.stream(iterable.getAll().spliterator(), false).filter(entity -> entity instanceof ItemEntity)
-                .toList();
-        for (Entity entity : list) {
+        for (Entity entity : level.getEntities().getAll()) {
             if (!(entity instanceof ItemEntity itemEntity)) {
                 continue;
             }
@@ -1001,5 +1003,13 @@ public class IUEventHandler {
         }
 
         return null;
+    }
+
+    @SubscribeEvent
+    public void onServerStopped(ServerStoppedEvent event) {
+        RecipeIndex.clear();
+        WorldGenGas.gasMap.clear();
+        BlockEntityEarthQuarryController.chunkPos.clear();
+        BlockEntityLightningRodController.controllerMap.clear();
     }
 }
