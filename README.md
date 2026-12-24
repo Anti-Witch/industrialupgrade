@@ -1,3 +1,21 @@
+> ## ⚠️ Unofficial Optimization Fork / Неофіційний оптимізаційний форк
+>
+> **EN:** This is an **unofficial, optimization-only fork** of [ZelGimi/industrialupgrade](https://github.com/ZelGimi/industrialupgrade) (`1.21.1-dev`, **AGPL-3.0**). It is **not** affiliated with or endorsed by the original Industrial Upgrade author(s). It **only** fixes performance bottlenecks and directly related correctness bugs — **no gameplay, content, recipe, or balance changes**.
+>
+> **UA:** Це **неофіційний форк**, створений **виключно для оптимізації** оригінального [ZelGimi/industrialupgrade](https://github.com/ZelGimi/industrialupgrade) (`1.21.1-dev`, **AGPL-3.0**). Він **не є офіційним** і не пов’язаний з автором оригінального мода. Тут виправлено **лише** проблеми продуктивності та безпосередньо пов’язані баги (без змін геймплею, контенту, рецептів чи балансу).
+>
+> ### Included Optimizations & Bugfixes (`opt/1.21.1-unofficial`)
+> - **`EnergyNetLocal` / `EnergyNetGlobal`:** Lazy 1-BFS component pooling (`O(S+K+C)`), `O(1)` teardown, tier power LUT (`Math.pow`/`Math.log` removed), `ArrayList` chunk index, zero per-tick allocations.
+> - **`RecipesCore` + `RecipeIndex` + `InventoryRecipes`:** Multi-slot `Item + DataComponent` recipe index with `continue` fast-fail, `getAmount()` fast-path, `O(N)` `getStacks()` deduplication, loop-based `getOutputFor()`.
+> - **`ModUtils`:** Patch-only `areAllDataComponentsEqual` (avoids `PatchedDataComponentMap.keySet()` allocation) and zero-allocation `checkNbtEquality`.
+> - **`LocalNet` / `CoolNetLocal` / `HeatNetLocal` / `PressureNetLocal` / `TransportNetLocal`:** `O(degree)` reverse index (`OtherNetReverseIndex`), `O(1)` `hasInSystem()`, `ArrayDeque` traversals, fixes `LocalNet` `IDual` self-assignment (`setPastEnergy1(getPerEnergy1())`), fixes `HeatNetLocal` copy-paste `instanceof ICoolConductor` bug (`IHeatConductor`).
+> - **`PollutionManager`:** `O((2r+1)^2)` `collectNearby()`, zero-copy `tick()`, wind-collision pollution merge (fixes ~11.6% pollution loss), depleted `VERY_LOW` chunk pruning.
+> - **`IUEventHandler`:** Zero-stream `ItemEntity` scan in `onLevelTick`; static cache cleanup on `ServerStoppedEvent` (`RecipeIndex`, `WorldGenGas.gasMap`, `BlockEntityEarthQuarryController.chunkPos`, `BlockEntityLightningRodController.controllerMap`).
+> - **`BlockEntityBase` / `BlockEntityEarthQuarryController`:** `FastUniqueChunkList` (`O(1)` `contains()`).
+> - **`BlockEntityMultiMatter`:** Prune empty chunk lists and dimension maps in `onUnloaded()`.
+
+---
+
 ![Industrial Upgrade is a comprehensive technology mod that transforms your Minecraft survival experience — from simple tools and early automation to massive factories and complex infrastructure. It greatly increases the challenge and depth of gameplay, extending your survival journey and rewarding careful planning. Perfect for players who enjoy building intricate systems, mastering advanced technologies, and reimagining the legacy of IndustrialCraft² in a fresh, refined form.](https://i.postimg.cc/BvjBhjXS/preview-01.png) ![The mod features its own ore generation system, covering both custom and vanilla ores, arranged in veins. Each vein contains specific ores with defined spawn chances. On a player’s first login, they receive a special tablet — the “Ore Scanner” — which can be used to detect nearby ores.](https://i.postimg.cc/y6mXr4YZ/preview-02.png) ![The mod features three main eras: 
 -Primitive 
 -Steam 
