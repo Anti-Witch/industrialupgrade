@@ -10,6 +10,7 @@ import com.denfop.inventory.Inventory;
 import com.denfop.inventory.InventoryFluidByList;
 import com.denfop.items.ItemRecipeSchedule;
 import com.denfop.recipe.IInputItemStack;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
 
@@ -73,24 +74,53 @@ public class InventoryRecipes extends Inventory implements ITypeSlot {
     @Override
     public List<IInputItemStack> getStacks(int index) {
         if (!this.recipe.require()) {
-            List<IInputItemStack> uniqueStacks = new ArrayList<>();
-            Set<IInputItemStack> seenStacks = new HashSet<>();
-
-            for (IInputItemStack input : accepts.stream().map(IRecipeInputStack::getInput).toList()) {
-                boolean isNew = seenStacks.stream().noneMatch(existing ->
-                        existing.equals(input)
-                );
-                if (isNew) {
-                    seenStacks.add(input);
-                    uniqueStacks.add(input);
+            int n = this.accepts != null ? this.accepts.size() : 0;
+            List<IInputItemStack> uniqueStacks = new ArrayList<>(n);
+            Map<Item, List<IInputItemStack>> buckets = new IdentityHashMap<>();
+            List<IInputItemStack> fallback = null;
+            for (int i = 0; i < n; i++) {
+                IInputItemStack input = this.accepts.get(i).getInput();
+                List<ItemStack> vars = input.getInputs();
+                if (vars == null || vars.isEmpty() || vars.get(0).isEmpty()) {
+                    if (fallback == null) fallback = new ArrayList<>(4);
+                    boolean dup = false;
+                    for (int k = 0; k < fallback.size(); k++) {
+                        if (fallback.get(k).equals(input)) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        fallback.add(input);
+                        uniqueStacks.add(input);
+                    }
+                } else {
+                    Item key = vars.get(0).getItem();
+                    List<IInputItemStack> bucket = buckets.computeIfAbsent(key, k -> new ArrayList<>(2));
+                    boolean dup = false;
+                    for (int k = 0; k < bucket.size(); k++) {
+                        if (bucket.get(k).equals(input)) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        bucket.add(input);
+                        uniqueStacks.add(input);
+                    }
                 }
             }
             return uniqueStacks;
-
         } else {
-            RecipeArrayList<IRecipeInputStack> list = map.get(index);
-            List<IInputItemStack> stacks = new LinkedList<>();
-            list.forEach(accept -> stacks.add(accept.getInput()));
+            RecipeArrayList<IRecipeInputStack> list = this.map.get(index);
+            if (list == null) {
+                return new ArrayList<>(0);
+            }
+            int n = list.size();
+            List<IInputItemStack> stacks = new ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                stacks.add(list.get(i).getInput());
+            }
             return stacks;
         }
     }
@@ -289,8 +319,11 @@ public class InventoryRecipes extends Inventory implements ITypeSlot {
     }
 
     private MachineRecipe getOutputFor() {
-        List<ItemStack> list = new ArrayList<>(this.contents);
-        list = list.stream().limit(this.recipe.getSize()).collect(Collectors.toList());
+        int n = Math.min(this.recipe.getSize(), this.getContainerSize());
+        List<ItemStack> list = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            list.add(this.getItem(i));
+        }
         if (this.tank == null) {
             return Recipes.recipes.getRecipeMachineRecipeOutput(this.recipe, this.recipe_list, false, list);
         } else {
