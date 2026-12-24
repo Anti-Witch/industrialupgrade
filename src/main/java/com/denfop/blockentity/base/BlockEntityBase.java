@@ -25,6 +25,7 @@ import com.denfop.network.packet.PacketStopSound;
 import com.denfop.network.packet.PacketUpdateFieldTile;
 import com.denfop.network.packet.PacketUpdateTile;
 import com.denfop.utils.Keyboard;
+import com.denfop.utils.opt.FastUniqueChunkList;
 import com.denfop.utils.Localization;
 import com.denfop.utils.ModUtils;
 import com.denfop.world.WorldBaseGen;
@@ -352,8 +353,8 @@ public abstract class BlockEntityBase extends BlockEntity implements IMultiCellC
             this.updateEntityServer();
             if (ticker % 120 == 0) {
                 ChunkPos chunkPos = new ChunkPos(worldPosition);
-                if (!this.isRemoved() && !updates.computeIfAbsent(this.level.dimension(), k -> new LinkedList<>()).contains(chunkPos)) {
-                    updates.computeIfAbsent(this.level.dimension(), k -> new LinkedList<>()).add(chunkPos);
+                if (!this.isRemoved() && !updates.computeIfAbsent(this.level.dimension(), k -> new FastUniqueChunkList()).contains(chunkPos)) {
+                    updates.computeIfAbsent(this.level.dimension(), k -> new FastUniqueChunkList()).add(chunkPos);
                     level.blockEntityChanged(worldPosition);
                 }
             }
