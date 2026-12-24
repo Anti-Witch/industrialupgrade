@@ -2,6 +2,7 @@ package com.denfop.api.otherenergies.transport;
 
 import com.denfop.api.otherenergies.common.InfoTile;
 import com.denfop.utils.ModUtils;
+import com.denfop.utils.opt.OtherNetReverseIndex;
 import com.denfop.world.WorldBaseGen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -31,6 +32,7 @@ public class TransportNetLocal {
     private final Map<SinkDemandKey, List<Integer>> demandedSlotsCache = new HashMap<>();
     public int tickUpdate = 0;
     byte tick;
+    private final OtherNetReverseIndex<TransportTick<ITransportSource, Path>> optReverse = new OtherNetReverseIndex<>();
     private long cacheGameTime = Long.MIN_VALUE;
 
     TransportNetLocal(Level world) {
@@ -68,6 +70,7 @@ public class TransportNetLocal {
         if (tickData == null) {
             return;
         }
+        this.optReverse.unlink(tickData);
 
         final ITransportSource source = tickData.getSource();
         if (source != null) {
@@ -98,20 +101,10 @@ public class TransportNetLocal {
     }
 
     public boolean hasInSystem(ITransportAcceptor par1) {
-        final BlockPos targetPos = par1.getPos();
-
-        for (int i = 0, size = this.senderPath.size(); i < size; i++) {
-            final TransportTick<ITransportSource, Path> entry = this.senderPath.get(i);
-
-            if (containsPos(entry.getEnergyItemPaths(), targetPos)) {
-                return true;
-            }
-            if (containsPos(entry.getEnergyFluidPaths(), targetPos)) {
-                return true;
-            }
+        if (par1 == null) {
+            return false;
         }
-
-        return false;
+        return this.optReverse.hasEndpoint(par1.getPos());
     }
 
     private boolean containsPos(final List<Path> paths, final BlockPos pos) {
@@ -137,32 +130,9 @@ public class TransportNetLocal {
     }
 
     public List<TransportTick<ITransportSource, Path>> getSources(final ITransportAcceptor par1) {
-        if (par1 instanceof ITransportSink) {
-            final List<TransportTick<ITransportSource, Path>> list = new ArrayList<>();
-            final List<Integer> energyTickList = ((ITransportSink) par1).getEnergyTickList();
-
-            for (int i = 0, size = senderPath.size(); i < size; i++) {
-                final TransportTick<ITransportSource, Path> energyTicks = senderPath.get(i);
-                if (energyTickList.contains(energyTicks.getSource().hashCode())) {
-                    list.add(energyTicks);
-                }
-            }
-            return list;
+        if (par1 instanceof ITransportSink || par1 instanceof ITransportConductor) {
+            return this.optReverse.getCopy(par1);
         }
-
-        if (par1 instanceof ITransportConductor) {
-            final List<TransportTick<ITransportSource, Path>> list = new ArrayList<>();
-
-            for (int i = 0, size = senderPath.size(); i < size; i++) {
-                final TransportTick<ITransportSource, Path> energyTicks = senderPath.get(i);
-                if (energyTicks.getConductors().contains(par1)) {
-                    list.add(energyTicks);
-                }
-            }
-
-            return list;
-        }
-
         return Collections.emptyList();
     }
 
@@ -786,11 +756,18 @@ public class TransportNetLocal {
                 }
 
                 path.target.getEnergyTickList().add(tickData.getSource().hashCode());
+                this.optReverse.register(tickData, path.target);
+                if (path.first != null) this.optReverse.registerEndpoint(tickData, path.first.getPos());
+                if (path.end != null) this.optReverse.registerEndpoint(tickData, path.end.getPos());
                 validPaths.add(path);
             }
 
             tickData.setItemList(validPaths);
-            tickData.setConductors(tuple.getB());
+            LinkedList<ITransportConductor> conds = tuple.getB();
+            tickData.setConductors(conds);
+            for (ITransportConductor c : conds) {
+                this.optReverse.register(tickData, c);
+            }
         }
 
         final List<Path> itemPaths = tickData.getEnergyItemPaths();
@@ -816,11 +793,18 @@ public class TransportNetLocal {
                 }
 
                 path.target.getEnergyTickList().add(tickData.getSource().hashCode());
+                this.optReverse.register(tickData, path.target);
+                if (path.first != null) this.optReverse.registerEndpoint(tickData, path.first.getPos());
+                if (path.end != null) this.optReverse.registerEndpoint(tickData, path.end.getPos());
                 validPaths.add(path);
             }
 
             tickData.setFluidList(validPaths);
-            tickData.setConductors(tuple.getB());
+            LinkedList<ITransportConductor> conds = tuple.getB();
+            tickData.setConductors(conds);
+            for (ITransportConductor c : conds) {
+                this.optReverse.register(tickData, c);
+            }
         }
 
         final List<Path> fluidPaths = tickData.getEnergyFluidPaths();
@@ -1005,6 +989,7 @@ public class TransportNetLocal {
     }
 
     public void onUnload() {
+        this.optReverse.clear();
         this.senderPath.clear();
         this.chunkCoordinatesITransportTileMap.clear();
         this.sourceToUpdateList.clear();
