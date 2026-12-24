@@ -4,6 +4,7 @@ package com.denfop.api.otherenergies.common;
 import com.denfop.api.energy.SystemTick;
 import com.denfop.api.energy.networking.ConductorInfo;
 import com.denfop.api.energy.networking.NodeStats;
+import com.denfop.utils.opt.OtherNetReverseIndex;
 import com.denfop.world.WorldBaseGen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -17,6 +18,7 @@ public class LocalNet implements ILocalNet {
     private final Map<BlockPos, ITile> chunkCoordinatesTileMap;
     private final EnergyType energyType;
     List<ISource> sourceToUpdateList = new ArrayList<>();
+    private final OtherNetReverseIndex<SystemTick<ISource, Path>> optReverse = new OtherNetReverseIndex<>();
     private int tick;
 
     public LocalNet(EnergyType energyType) {
@@ -42,6 +44,7 @@ public class LocalNet implements ILocalNet {
 
         for (SystemTick<ISource, Path> ticks : this.senderPath) {
             if (ticks.getSource() == par1) {
+                this.optReverse.unlink(ticks);
                 if (ticks.getList() != null) {
                     for (Path path : ticks.getList()) {
                         path.target.getEnergyTickList().remove(ticks.getSource());
@@ -56,12 +59,14 @@ public class LocalNet implements ILocalNet {
 
     public void remove(final ISource par1) {
         final SystemTick<ISource, Path> energyTick = this.senderPath.removeSource(par1);
-        if (energyTick != null)
+        if (energyTick != null) {
+            this.optReverse.unlink(energyTick);
             if (energyTick.getList() != null) {
                 for (Path path : energyTick.getList()) {
                     path.target.getEnergyTickList().remove(energyTick.getSource());
                 }
             }
+        }
     }
 
 
@@ -71,6 +76,7 @@ public class LocalNet implements ILocalNet {
         }
 
         for (SystemTick<ISource, Path> IEnergySource : par1) {
+            this.optReverse.unlink(IEnergySource);
             if (IEnergySource.getList() != null) {
                 for (Path path : IEnergySource.getList()) {
                     path.target.getEnergyTickList().remove(IEnergySource.getSource());
@@ -110,30 +116,15 @@ public class LocalNet implements ILocalNet {
     }
 
     public List<SystemTick<ISource, Path>> getSources(final IAcceptor par1) {
-        if (par1 instanceof ISink) {
-            List<SystemTick<ISource, Path>> list = new LinkedList<>();
-            for (SystemTick<ISource, Path> energyTicks : senderPath) {
-                if (((ISink) par1).getEnergyTickList().contains(energyTicks.getSource())) {
-                    list.add(energyTicks);
-                }
-            }
-            return list;
-        } else {
-            if (par1 instanceof IConductor) {
-                List<SystemTick<ISource, Path>> list = new LinkedList<>();
-                for (SystemTick<ISource, Path> energyTicks : senderPath) {
-                    if (energyTicks.getConductors().contains(par1)) {
-                        list.add(energyTicks);
-                    }
-                }
-                return new ArrayList<>(list);
-            }
-            return Collections.emptyList();
+        if (par1 instanceof ISink || par1 instanceof IConductor) {
+            return this.optReverse.getCopy(par1);
         }
+        return Collections.emptyList();
     }
 
 
     public void clear() {
+        this.optReverse.clear();
         this.senderPath.clear();
     }
 
@@ -219,7 +210,7 @@ public class LocalNet implements ILocalNet {
             if (entry != null) {
                 if (entry.isSource()) {
                     if (entry instanceof IDual) {
-                        ((IDual) entry).setPastEnergy1(((IDual) entry).getPastEnergy1());
+                        ((IDual) entry).setPastEnergy1(((IDual) entry).getPerEnergy1());
                     } else {
                         entry.setPastEnergy(entry.getPerEnergy());
                     }
@@ -236,7 +227,7 @@ public class LocalNet implements ILocalNet {
                 } else {
                     if (entry.isSource()) {
                         if (entry instanceof IDual) {
-                            ((IDual) entry).setPastEnergy1(((IDual) entry).getPastEnergy1());
+                            ((IDual) entry).setPastEnergy1(((IDual) entry).getPerEnergy1());
                         } else {
                             entry.setPastEnergy(entry.getPerEnergy());
                         }
@@ -302,6 +293,7 @@ public class LocalNet implements ILocalNet {
     }
 
     public void onUnload() {
+        this.optReverse.clear();
         this.senderPath.clear();
         this.chunkCoordinatesTileMap.clear();
     }
@@ -352,8 +344,9 @@ public class LocalNet implements ILocalNet {
     }
 
     public Tuple<List<Path>, LinkedList<IConductor>> discover(final ISource emitter, final SystemTick<ISource, Path> tick) {
-        final LinkedList<ITile> tileEntitiesToCheck = new LinkedList<>();
-        List<Path> energyPaths = new LinkedList<>();
+        this.optReverse.beginTick(tick);
+        final ArrayDeque<ITile> tileEntitiesToCheck = new ArrayDeque<>();
+        final List<Path> energyPaths = new ArrayList<>();
         long id = WorldBaseGen.random.nextLong();
         emitter.setId(id);
         tileEntitiesToCheck.push(emitter);
@@ -361,55 +354,45 @@ public class LocalNet implements ILocalNet {
         while (!tileEntitiesToCheck.isEmpty()) {
             final ITile currentTileEntity = tileEntitiesToCheck.pop();
             final List<InfoTile<ITile>> validReceivers = this.getValidReceivers(currentTileEntity);
-            InfoCable cable = null;
-            if (currentTileEntity instanceof IConductor) {
-                cable = ((IConductor) currentTileEntity).getCable(this.energyType);
-            }
-            for (final InfoTile<ITile> validReceiver : validReceivers) {
-                if (validReceiver.tileEntity != emitter && validReceiver.tileEntity.getIdNetwork() != id) {
-                    validReceiver.tileEntity.setId(id);
-                    if (validReceiver.tileEntity instanceof ISink) {
-                        energyPaths.add(new Path((ISink) validReceiver.tileEntity, validReceiver.direction));
-
-                    }
-
-                    if (validReceiver.tileEntity instanceof IConductor) {
-                        IConductor conductor = (IConductor) validReceiver.tileEntity;
-                        conductor.setCable(energyType, new InfoCable(conductor, validReceiver.direction, cable));
-                        tileEntitiesToCheck.push(validReceiver.tileEntity);
-
-                    }
+            InfoCable cable = currentTileEntity instanceof IConductor c ? c.getCable(this.energyType) : null;
+            for (int i = 0, n = validReceivers.size(); i < n; i++) {
+                final InfoTile<ITile> validReceiver = validReceivers.get(i);
+                final ITile next = validReceiver.tileEntity;
+                if (next == emitter || next.getIdNetwork() == id) {
+                    continue;
+                }
+                next.setId(id);
+                if (next instanceof ISink sink) {
+                    energyPaths.add(new Path(sink, validReceiver.direction));
+                }
+                if (next instanceof IConductor conductor) {
+                    conductor.setCable(energyType, new InfoCable(conductor, validReceiver.direction, cable));
+                    tileEntitiesToCheck.push(conductor);
                 }
             }
         }
         int id1 = WorldBaseGen.random.nextInt();
-        energyPaths = new ArrayList<>(energyPaths);
-        for (Path energyPath : energyPaths) {
-            ITile tileEntity = energyPath.target;
-
-            List<ConductorInfo> pathConductorsList = new LinkedList<>();
+        for (int i = 0, n = energyPaths.size(); i < n; i++) {
+            final Path energyPath = energyPaths.get(i);
+            ArrayList<ConductorInfo> pathConductorsList = new ArrayList<>();
             energyPath.target.getEnergyTickList().add(tick.getSource());
-            Direction energyBlockLink = energyPath.targetDirection;
-            tileEntity = tileEntity.getTiles(energyType).get(energyBlockLink);
-            if (!(tileEntity instanceof IConductor)) {
+            this.optReverse.register(tick, energyPath.target);
+            ITile tileEntity = energyPath.target.getTiles(energyType).get(energyPath.targetDirection);
+            if (!(tileEntity instanceof IConductor cond)) {
                 continue;
             }
-            InfoCable cable = ((IConductor) tileEntity).getCable(energyType);
-
+            InfoCable cable = cond.getCable(energyType);
             while (cable != null) {
                 final IConductor energyConductor = cable.getConductor();
                 pathConductorsList.add(energyConductor.getInfo(energyType));
                 if (energyConductor.getHashCodeSource() != id1) {
                     energyConductor.setHashCodeSource(id1);
                     set.add(energyConductor);
+                    this.optReverse.register(tick, energyConductor);
                 }
                 cable = cable.getPrev();
-                if (cable == null) {
-                    break;
-                }
             }
-            energyPath.conductorList = new ArrayList<>(pathConductorsList);
-
+            energyPath.conductorList = pathConductorsList;
         }
         return new Tuple<>(energyPaths, set);
     }
@@ -535,29 +518,29 @@ public class LocalNet implements ILocalNet {
     }
 
     public void onTileEntityAdded(final IAcceptor tile) {
-        final LinkedList<ITile> tileEntitiesToCheck = new LinkedList<>();
-        tileEntitiesToCheck.add(tile);
+        final ArrayDeque<ITile> tileEntitiesToCheck = new ArrayDeque<>();
+        tileEntitiesToCheck.push(tile);
         long id = WorldBaseGen.random.nextLong();
-        this.sourceToUpdateList = new LinkedList<>();
+        final List<ISource> updates = new ArrayList<>();
         while (!tileEntitiesToCheck.isEmpty()) {
             final ITile currentTileEntity = tileEntitiesToCheck.pop();
             final List<InfoTile<ITile>> validReceivers = currentTileEntity.getValidReceivers(energyType);
-            for (final InfoTile<ITile> validReceiver : validReceivers) {
-                if (validReceiver.tileEntity != tile && validReceiver.tileEntity.getIdNetwork() != id) {
-                    validReceiver.tileEntity.setId(id);
-                    if (validReceiver.tileEntity instanceof ISource) {
-                        this.sourceToUpdateList.add((ISource) validReceiver.tileEntity);
-                        continue;
-                    }
-
-                    if (validReceiver.tileEntity instanceof IConductor) {
-                        tileEntitiesToCheck.push(validReceiver.tileEntity);
-
-                    }
+            for (int i = 0, n = validReceivers.size(); i < n; i++) {
+                final ITile next = validReceivers.get(i).tileEntity;
+                if (next == tile || next.getIdNetwork() == id) {
+                    continue;
+                }
+                next.setId(id);
+                if (next instanceof ISource src) {
+                    updates.add(src);
+                    continue;
+                }
+                if (next instanceof IConductor) {
+                    tileEntitiesToCheck.push(next);
                 }
             }
         }
-        this.sourceToUpdateList = new ArrayList<>(sourceToUpdateList);
+        this.sourceToUpdateList = updates;
     }
 
 
