@@ -121,18 +121,28 @@ public class EnergyNetGlobal implements EnergyNet {
     }
 
 
+    private static final double[] POWER_BY_TIER = {
+            8.0, 32.0, 128.0, 512.0, 2048.0, 8192.0, 32768.0, 131072.0,
+            524288.0, 2097152.0, 8388608.0, 33554432.0, 134217728.0, 536870912.0,
+            9.223372036854776E18
+    };
+
     public double getPowerFromTier(final int tier) {
-
-
-        return tier < 14 ? 8.0D * Math.pow(4.0D, tier) : 9.223372036854776E18D;
-
+        if (tier < 0) {
+            return 8.0D * Math.pow(4.0D, tier);
+        }
+        return tier < 14 ? POWER_BY_TIER[tier] : POWER_BY_TIER[14];
     }
 
     public int getTierFromPower(final double power) {
         if (power <= 0.0) {
             return 0;
         }
-        return Math.min(14, (int) Math.ceil(Math.log(power / 8.0) / Math.log(4.0)));
+        int t = 0;
+        while (t < 14 && power > POWER_BY_TIER[t]) {
+            t++;
+        }
+        return t;
     }
 
 
