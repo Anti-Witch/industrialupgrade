@@ -3,6 +3,7 @@ package com.denfop.api.otherenergies.cool;
 
 import com.denfop.api.energy.networking.ConductorInfo;
 import com.denfop.api.otherenergies.common.InfoTile;
+import com.denfop.utils.opt.OtherNetReverseIndex;
 import com.denfop.world.WorldBaseGen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -16,6 +17,7 @@ public class CoolNetLocal {
 
     final CoolTickList<CoolTick<ICoolSource, Path>> senderPath = new CoolTickList<>();
     private final Map<BlockPos, ICoolTile> chunkCoordinatesICoolTileMap;
+    private final OtherNetReverseIndex<CoolTick<ICoolSource, Path>> optReverse = new OtherNetReverseIndex<>();
     List<ICoolSource> sourceToUpdateList = new ArrayList<>();
 
     CoolNetLocal() {
@@ -84,29 +86,29 @@ public class CoolNetLocal {
     }
 
     public void onTileEntityAdded(final ICoolAcceptor tile) {
-        final LinkedList<ICoolTile> tileEntitiesToCheck = new LinkedList<>();
-        tileEntitiesToCheck.add(tile);
+        final ArrayDeque<ICoolTile> tileEntitiesToCheck = new ArrayDeque<>();
+        tileEntitiesToCheck.push(tile);
         long id = WorldBaseGen.random.nextLong();
-        this.sourceToUpdateList = new LinkedList<>();
+        final List<ICoolSource> updates = new ArrayList<>();
         while (!tileEntitiesToCheck.isEmpty()) {
             final ICoolTile currentTileEntity = tileEntitiesToCheck.pop();
             final List<InfoTile<ICoolTile>> validReceivers = this.getValidReceivers(currentTileEntity);
-            for (final InfoTile<ICoolTile> validReceiver : validReceivers) {
-                if (validReceiver.tileEntity != tile && validReceiver.tileEntity.getIdNetwork() != id) {
-                    validReceiver.tileEntity.setId(id);
-                    if (validReceiver.tileEntity instanceof ICoolSource) {
-                        this.sourceToUpdateList.add((ICoolSource) validReceiver.tileEntity);
-                        continue;
-                    }
-
-                    if (validReceiver.tileEntity instanceof ICoolConductor) {
-                        tileEntitiesToCheck.push(validReceiver.tileEntity);
-
-                    }
+            for (int i = 0, n = validReceivers.size(); i < n; i++) {
+                final ICoolTile next = validReceivers.get(i).tileEntity;
+                if (next == tile || next.getIdNetwork() == id) {
+                    continue;
+                }
+                next.setId(id);
+                if (next instanceof ICoolSource src) {
+                    updates.add(src);
+                    continue;
+                }
+                if (next instanceof ICoolConductor) {
+                    tileEntitiesToCheck.push(next);
                 }
             }
         }
-        this.sourceToUpdateList = new ArrayList<>(sourceToUpdateList);
+        this.sourceToUpdateList = updates;
     }
 
 
@@ -266,8 +268,9 @@ public class CoolNetLocal {
             final ICoolSource emitter,
             final CoolTick<ICoolSource, Path> tick
     ) {
-        final LinkedList<ICoolTile> tileEntitiesToCheck = new LinkedList<>();
-        List<Path> energyPaths = new LinkedList<>();
+        this.optReverse.beginTick(tick);
+        final ArrayDeque<ICoolTile> tileEntitiesToCheck = new ArrayDeque<>();
+        final List<Path> energyPaths = new ArrayList<>();
         long id = WorldBaseGen.random.nextLong();
         emitter.setId(id);
         tileEntitiesToCheck.push(emitter);
@@ -275,56 +278,47 @@ public class CoolNetLocal {
         while (!tileEntitiesToCheck.isEmpty()) {
             final ICoolTile currentTileEntity = tileEntitiesToCheck.pop();
             final List<InfoTile<ICoolTile>> validReceivers = this.getValidReceivers(currentTileEntity);
-            InfoCable cable = null;
-            if (currentTileEntity instanceof ICoolConductor) {
-                cable = ((ICoolConductor) currentTileEntity).getCoolCable();
-            }
-            for (final InfoTile<ICoolTile> validReceiver : validReceivers) {
-                if (validReceiver.tileEntity != emitter && validReceiver.tileEntity.getIdNetwork() != id) {
-                    validReceiver.tileEntity.setId(id);
-                    if (validReceiver.tileEntity instanceof ICoolSink) {
-                        energyPaths.add(new Path((ICoolSink) validReceiver.tileEntity, validReceiver.direction));
-                        continue;
-                    }
-
-                    if (validReceiver.tileEntity instanceof ICoolConductor conductor) {
-                        conductor.setCoolCable(new InfoCable(conductor, validReceiver.direction, cable));
-
-                        tileEntitiesToCheck.push(validReceiver.tileEntity);
-
-                    }
+            InfoCable cable = currentTileEntity instanceof ICoolConductor c ? c.getCoolCable() : null;
+            for (int i = 0, n = validReceivers.size(); i < n; i++) {
+                final InfoTile<ICoolTile> validReceiver = validReceivers.get(i);
+                final ICoolTile next = validReceiver.tileEntity;
+                if (next == emitter || next.getIdNetwork() == id) {
+                    continue;
+                }
+                next.setId(id);
+                if (next instanceof ICoolSink sink) {
+                    energyPaths.add(new Path(sink, validReceiver.direction));
+                    continue;
+                }
+                if (next instanceof ICoolConductor conductor) {
+                    conductor.setCoolCable(new InfoCable(conductor, validReceiver.direction, cable));
+                    tileEntitiesToCheck.push(conductor);
                 }
             }
         }
         int id1 = WorldBaseGen.random.nextInt();
-        energyPaths = new ArrayList<>(energyPaths);
-        for (Path energyPath : energyPaths) {
-            ICoolTile tileEntity = energyPath.target;
+        for (int i = 0, n = energyPaths.size(); i < n; i++) {
+            final Path energyPath = energyPaths.get(i);
             energyPath.target.getEnergyTickList().add(tick.getSource());
-            Direction energyBlockLink = energyPath.targetDirection;
-            tileEntity = tileEntity.getCoolTiles().get(energyBlockLink);
-            if (!(tileEntity instanceof ICoolConductor)) {
+            this.optReverse.register(tick, energyPath.target);
+            ICoolTile tileEntity = energyPath.target.getCoolTiles().get(energyPath.targetDirection);
+            if (!(tileEntity instanceof ICoolConductor cond)) {
                 continue;
             }
-            InfoCable cable = ((ICoolConductor) tileEntity).getCoolCable();
-
+            InfoCable cable = cond.getCoolCable();
             while (cable != null) {
-
                 final ICoolConductor energyConductor = cable.getConductor();
                 energyPath.conductors.add(energyConductor.getCoolConductor());
                 if (energyConductor.getHashCodeSource() != id1) {
                     energyConductor.setHashCodeSource(id1);
                     set.add(energyConductor);
+                    this.optReverse.register(tick, energyConductor);
                     if (energyConductor.getConductorBreakdownCold() - 1 < energyPath.getMin()) {
                         energyPath.setMin(energyConductor.getConductorBreakdownCold() - 1);
                     }
                 }
                 cable = cable.getPrev();
-                if (cable == null) {
-                    break;
-                }
             }
-
         }
         return new Tuple<>(energyPaths, set);
     }
@@ -393,6 +387,7 @@ public class CoolNetLocal {
 
         for (CoolTick<ICoolSource, Path> ticks : this.senderPath) {
             if (ticks.getSource() == par1) {
+                this.optReverse.unlink(ticks);
                 if (ticks.getList() != null) {
                     for (Path path : ticks.getList()) {
                         path.target.getEnergyTickList().remove(ticks.getSource());
@@ -406,12 +401,14 @@ public class CoolNetLocal {
 
     public void remove(final ICoolSource par1) {
         final CoolTick<ICoolSource, Path> coolTick = this.senderPath.removeSource(par1);
-        if (coolTick != null)
+        if (coolTick != null) {
+            this.optReverse.unlink(coolTick);
             if (coolTick.getList() != null) {
                 for (Path path : coolTick.getList()) {
                     path.target.getEnergyTickList().remove(coolTick.getSource());
                 }
             }
+        }
     }
 
 
@@ -421,6 +418,7 @@ public class CoolNetLocal {
         }
 
         for (CoolTick<ICoolSource, Path> IEnergySource : par1) {
+            this.optReverse.unlink(IEnergySource);
             if (IEnergySource.getList() != null) {
                 for (Path path : IEnergySource.getList()) {
                     path.target.getEnergyTickList().remove(IEnergySource.getSource());
@@ -432,30 +430,15 @@ public class CoolNetLocal {
 
 
     public List<CoolTick<ICoolSource, Path>> getSources(final ICoolAcceptor par1) {
-        if (par1 instanceof ICoolSink) {
-            List<CoolTick<ICoolSource, Path>> list = new LinkedList<>();
-            for (CoolTick<ICoolSource, Path> energyTicks : senderPath) {
-                if (((ICoolSink) par1).getEnergyTickList().contains(energyTicks.getSource())) {
-                    list.add(energyTicks);
-                }
-            }
-            return list;
-        } else {
-            if (par1 instanceof ICoolConductor) {
-                List<CoolTick<ICoolSource, Path>> list = new LinkedList<>();
-                for (CoolTick<ICoolSource, Path> energyTicks : senderPath) {
-                    if (energyTicks.getConductors().contains(par1)) {
-                        list.add(energyTicks);
-                    }
-                }
-                return list;
-            }
-            return Collections.emptyList();
+        if (par1 instanceof ICoolSink || par1 instanceof ICoolConductor) {
+            return this.optReverse.getCopy(par1);
         }
+        return Collections.emptyList();
     }
 
 
     public void onUnload() {
+        this.optReverse.clear();
         this.senderPath.clear();
         this.chunkCoordinatesICoolTileMap.clear();
     }
